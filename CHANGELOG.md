@@ -4,6 +4,12 @@ All notable changes to `hl7hippo` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2027-01-01
+
+### Changed
+- Renamed `.github/workflows/release.yml` to `release.yaml` to match PyPI OIDC Trusted Publisher registration.
+- Updated macOS and Linux ARM release runners (`macos-14` cross-target for `x86_64-apple-darwin`, `ubuntu-24.04-arm` for Linux aarch64) and enabled manual `workflow_dispatch` publishing.
+
 ## [0.1.1] - 2027-01-01
 
 ### Fixed
