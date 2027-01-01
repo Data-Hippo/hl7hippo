@@ -222,7 +222,7 @@ fn proof_field_path_parse_safe() {
 /// 8. Proves `escape` followed by `unescape` is the exact identity on arbitrary ASCII strings
 /// under standard HL7 delimiters (`|^~\&`) when no bare `\r` is present.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(18)]
 fn proof_escape_unescape_roundtrip() {
     let buf: [u8; 3] = kani::any();
     kani::assume(buf[0] < 0x80 && buf[0] != b'\r');
@@ -373,7 +373,7 @@ fn proof_escape_preserves_non_ascii() {
 /// 13. Proves 4-byte `MSH<X>` never collides with `MSH` in segment lookup or
 /// MSH-1/MSH-2 verbatim handling across all uppercase 4th characters `A..=Z`.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(18)]
 fn proof_segment_id_no_prefix_collision() {
     let x: u8 = kani::any();
     kani::assume((b'A'..=b'Z').contains(&x));

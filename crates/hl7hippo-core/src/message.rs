@@ -85,20 +85,73 @@ const CP1252_80_9F: [char; 32] = [
 #[cold]
 #[inline(never)]
 fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
-    let cap = if cfg!(kani) {
-        16
-    } else {
-        bytes.len() + (bytes.len() >> 2)
-    };
-    let mut out = String::with_capacity(cap);
-    for &b in bytes {
-        if !(0x80..0xA0).contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push(CP1252_80_9F[(b - 0x80) as usize]);
+    #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+    {
+        let mut out = String::with_capacity(bytes.len() + (bytes.len() >> 2));
+        for &b in bytes {
+            if !(0x80..0xA0).contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push(CP1252_80_9F[(b - 0x80) as usize]);
+            }
         }
+        Cow::Owned(out)
     }
-    Cow::Owned(out)
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    {
+        // Fixed-capacity buffer avoids `RawVec::grow_amortized` symbolic realloc blowup in CBMC.
+        let mut buf = vec![0u8; 16];
+        let mut n = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                buf[n] = b;
+                n += 1;
+            } else if b >= 0xA0 {
+                buf[n] = 0xC0 | (b >> 6);
+                buf[n + 1] = 0x80 | (b & 0x3F);
+                n += 2;
+            } else {
+                let mut tmp = [0u8; 4];
+                let sb = CP1252_80_9F[(b - 0x80) as usize]
+                    .encode_utf8(&mut tmp)
+                    .as_bytes();
+                let mut j = 0usize;
+                while j < sb.len() {
+                    buf[n] = sb[j];
+                    n += 1;
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        buf.truncate(n);
+        // SAFETY: every branch emits valid RFC 3629 UTF-8 bytes.
+        Cow::Owned(unsafe { String::from_utf8_unchecked(buf) })
+    }
+}
+
+#[inline(always)]
+fn slice_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    #[cfg(not(kani))]
+    {
+        a == b
+    }
+    #[cfg(kani)]
+    {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
 }
 
 /// Zero-copy borrowed view over a parsed HL7 v2 message.
@@ -200,7 +253,7 @@ impl<'a, 't> Message<'a, 't> {
     ) -> Option<Segment<'a, 't>> {
         if occurrence == 0 {
             for entry in &self.tape.segments {
-                if entry.id_u32 == target && self.seg_id_bytes(entry) == id_bytes {
+                if entry.id_u32 == target && slice_bytes_eq(self.seg_id_bytes(entry), id_bytes) {
                     return Some(Segment {
                         raw: self.raw,
                         tape: self.tape,
@@ -212,7 +265,7 @@ impl<'a, 't> Message<'a, 't> {
         }
         let mut rem = occurrence;
         for entry in &self.tape.segments {
-            if entry.id_u32 == target && self.seg_id_bytes(entry) == id_bytes {
+            if entry.id_u32 == target && slice_bytes_eq(self.seg_id_bytes(entry), id_bytes) {
                 if rem == 0 {
                     return Some(Segment {
                         raw: self.raw,

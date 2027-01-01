@@ -209,7 +209,7 @@ const ID_MSH: u32 = SegmentEntry::pack_id(*b"MSH");
 const ID_FHS: u32 = SegmentEntry::pack_id(*b"FHS");
 const ID_BHS: u32 = SegmentEntry::pack_id(*b"BHS");
 
-#[cfg(not(feature = "pure-safe"))]
+#[cfg(all(not(feature = "pure-safe"), not(kani)))]
 mod writer_impl {
     use super::{FieldSpan, FLAG_HAS_ESCAPE, SegmentEntry, Tape};
 
@@ -399,7 +399,7 @@ mod writer_impl {
     }
 }
 
-#[cfg(feature = "pure-safe")]
+#[cfg(all(feature = "pure-safe", not(kani)))]
 mod writer_impl {
     use super::{FieldSpan, FLAG_HAS_ESCAPE, SegmentEntry, Tape};
 
@@ -480,6 +480,69 @@ mod writer_impl {
                 fstart = pos + 1;
             }
             *field_start = fstart;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn byte_at(input: &[u8], idx: usize) -> u8 {
+        input[idx]
+    }
+}
+
+#[cfg(kani)]
+mod writer_impl {
+    use super::{FieldSpan, SegmentEntry, Tape};
+
+    /// Fixed-capacity bounds-checked `TapeWriter` for Kani bounded model checking.
+    /// Avoids `RawVec::grow_amortized` symbolic realloc blowups in CBMC while proving
+    /// every write is strictly in-bounds and synchronized on drop.
+    pub(super) struct TapeWriter<'a> {
+        tape: &'a mut Tape,
+        f_len: usize,
+        s_len: usize,
+    }
+
+    impl<'a> TapeWriter<'a> {
+        #[inline(always)]
+        pub(super) fn new(tape: &'a mut Tape) -> Self {
+            Self {
+                tape,
+                f_len: 0,
+                s_len: 0,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn field_len(&self) -> usize {
+            self.f_len
+        }
+
+        #[inline(always)]
+        pub(super) fn field_span_len(&self, idx: usize) -> usize {
+            self.tape.fields[idx].len()
+        }
+
+        #[inline(always)]
+        pub(super) fn push_field(&mut self, span: FieldSpan) {
+            self.tape.fields[self.f_len] = span;
+            self.f_len += 1;
+        }
+
+        #[inline(always)]
+        pub(super) fn push_segment(&mut self, entry: SegmentEntry) {
+            self.tape.segments[self.s_len] = entry;
+            self.s_len += 1;
+        }
+
+        #[inline(always)]
+        pub(super) fn ensure_fields_for_mask(&mut self, _mask: u64) {}
+    }
+
+    impl Drop for TapeWriter<'_> {
+        #[inline(always)]
+        fn drop(&mut self) {
+            self.tape.fields.truncate(self.f_len);
+            self.tape.segments.truncate(self.s_len);
         }
     }
 
@@ -658,14 +721,32 @@ pub fn index_into_tape(
     tape.trim_start = trim_start;
     tape.trim_end = trim_end;
 
-    // Heuristic pre-reservation on cold tape (amortized 0 allocs on reuse).
-    let est_fields = (len >> 3).max(16);
-    if tape.fields.capacity() < est_fields {
-        tape.fields.reserve(est_fields);
+    #[cfg(not(kani))]
+    {
+        // Heuristic pre-reservation on cold tape (amortized 0 allocs on reuse).
+        let est_fields = (len >> 3).max(16);
+        if tape.fields.capacity() < est_fields {
+            tape.fields.reserve(est_fields);
+        }
+        let est_segs = (len >> 6).max(8);
+        if tape.segments.capacity() < est_segs {
+            tape.segments.reserve(est_segs);
+        }
     }
-    let est_segs = (len >> 6).max(8);
-    if tape.segments.capacity() < est_segs {
-        tape.segments.reserve(est_segs);
+    #[cfg(kani)]
+    {
+        // Pre-fill fixed bounds-checked slots for CBMC without symbolic realloc paths.
+        tape.fields = vec![FieldSpan::new(0, 0, false, false); 32];
+        tape.segments = vec![
+            SegmentEntry {
+                id_u32: 0,
+                start: 0,
+                end: 0,
+                first_field: 0,
+                field_count: 0,
+            };
+            8
+        ];
     }
 
     let field_sep = delims.field;

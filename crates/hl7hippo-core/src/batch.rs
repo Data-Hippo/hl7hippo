@@ -33,12 +33,12 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 
     // Fast path 2: Single-pass SIMD search for `MSH` at segment boundaries
     // (eliminates intermediate `starts` Vec allocation).
-    let cap = if cfg!(kani) {
-        8
-    } else {
-        (input.len() >> 9).max(16)
-    };
-    let mut out = Vec::with_capacity(cap);
+    #[cfg(not(kani))]
+    let mut out = Vec::with_capacity((input.len() >> 9).max(16));
+    #[cfg(kani)]
+    let mut out: Vec<&[u8]> = vec![&[]; 8];
+    #[cfg(kani)]
+    let mut out_len = 0usize;
     let len = input.len();
     let mut prev_start: Option<usize> = None;
 
@@ -55,7 +55,13 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
                 if let Some(prev) = prev_start {
                     let slice = trim_message_slice(&input[prev..pos]);
                     if !slice.is_empty() {
+                        #[cfg(not(kani))]
                         out.push(slice);
+                        #[cfg(kani)]
+                        {
+                            out[out_len] = slice;
+                            out_len += 1;
+                        }
                     }
                 }
                 prev_start = Some(pos);
@@ -67,33 +73,50 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
     if let Some(prev) = prev_start {
         let slice = trim_message_slice(&input[prev..]);
         if !slice.is_empty() {
+            #[cfg(not(kani))]
             out.push(slice);
+            #[cfg(kani)]
+            {
+                out[out_len] = slice;
+                out_len += 1;
+            }
         }
     }
+
+    #[cfg(kani)]
+    out.truncate(out_len);
 
     out
 }
 
 fn split_mllp(input: &[u8]) -> Vec<&[u8]> {
-    let cap = if cfg!(kani) {
-        8
-    } else {
-        (input.len() >> 9).max(8)
-    };
-    let mut out = Vec::with_capacity(cap);
+    #[cfg(not(kani))]
+    let mut out = Vec::with_capacity((input.len() >> 9).max(8));
+    #[cfg(kani)]
+    let mut out: Vec<&[u8]> = vec![&[]; 8];
+    #[cfg(kani)]
+    let mut out_len = 0usize;
     let mut pos = 0usize;
     while let Some(rel_start) = find_byte(0x0B, &input[pos..]) {
         let start = pos + rel_start + 1;
         if let Some(rel_end) = find_byte(0x1C, &input[start..]) {
             let end = start + rel_end;
             if end > start {
+                #[cfg(not(kani))]
                 out.push(&input[start..end]);
+                #[cfg(kani)]
+                {
+                    out[out_len] = &input[start..end];
+                    out_len += 1;
+                }
             }
             pos = end + 1;
         } else {
             break;
         }
     }
+    #[cfg(kani)]
+    out.truncate(out_len);
     out
 }
 

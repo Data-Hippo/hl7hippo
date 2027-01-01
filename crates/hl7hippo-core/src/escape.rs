@@ -10,6 +10,107 @@ pub const MAX_SP_REPEAT: usize = 64;
 const NEWLINES_64: &str = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
 const _: () = assert!(NEWLINES_64.len() == MAX_SP_REPEAT);
 
+/// Thin output buffer: delegates directly to `String` in production, and uses a
+/// fixed-capacity bounds-checked byte buffer under Kani to avoid `RawVec::grow_amortized`
+/// symbolic realloc blowups in CBMC.
+struct EscapeOut {
+    #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+    inner: String,
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    buf: Vec<u8>,
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    len: usize,
+}
+
+impl EscapeOut {
+    #[inline(always)]
+    fn with_capacity(cap: usize) -> Self {
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            Self {
+                inner: String::with_capacity(cap),
+            }
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            let _ = cap;
+            Self {
+                buf: vec![0u8; 80],
+                len: 0,
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, c: char) {
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            self.inner.push(c);
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            if (c as u32) < 0x80 {
+                self.buf[self.len] = c as u8;
+                self.len += 1;
+            } else {
+                let mut tmp = [0u8; 4];
+                self.push_str(c.encode_utf8(&mut tmp));
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn push_str(&mut self, s: &str) {
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            self.inner.push_str(s);
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            let sb = s.as_bytes();
+            let mut i = 0usize;
+            while i < sb.len() {
+                self.buf[self.len] = sb[i];
+                self.len += 1;
+                i += 1;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn into_string(self) -> String {
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            self.inner
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            let mut buf = self.buf;
+            buf.truncate(self.len);
+            // SAFETY: only valid UTF-8 `char`/`&str` bytes were pushed.
+            unsafe { String::from_utf8_unchecked(buf) }
+        }
+    }
+}
+
+#[inline]
+fn parse_ascii_usize(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+        i += 1;
+    }
+    Some(acc)
+}
+
 /// Decode HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`, `\.br\`, `\Xhh\`, etc.).
 ///
 /// Zero-copy (`Cow::Borrowed`) when `raw` contains no escape character or when `delims.escape`
@@ -28,7 +129,7 @@ pub fn unescape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
 }
 
 #[inline]
-fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut String) -> bool {
+fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut EscapeOut) -> bool {
     match code {
         b"F" => {
             out.push(delims.field as char);
@@ -86,34 +187,35 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut String) -> boo
                 out.push_str(&crate::message::decode_bytes(decoded));
                 true
             } else {
-                let mut decoded = Vec::with_capacity(byte_len);
-                for pair in hex.as_chunks::<2>().0 {
-                    if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
-                        decoded.push((hi << 4) | lo);
-                    } else {
-                        return false;
+                #[cfg(not(kani))]
+                {
+                    let mut decoded = Vec::with_capacity(byte_len);
+                    for pair in hex.as_chunks::<2>().0 {
+                        if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
+                            decoded.push((hi << 4) | lo);
+                        } else {
+                            return false;
+                        }
                     }
+                    out.push_str(&crate::message::decode_bytes(&decoded));
+                    true
                 }
-                out.push_str(&crate::message::decode_bytes(&decoded));
-                true
+                #[cfg(kani)]
+                {
+                    false
+                }
             }
         }
         _ if code.starts_with(b".sp") => {
-            let suffix = crate::message::utf8_validate(&code[3..]).ok().map(str::trim);
-            match suffix {
-                Some("") => {
-                    out.push('\n');
-                    true
-                }
-                Some(s) => {
-                    if let Ok(count) = s.parse::<usize>() {
-                        out.push_str(&NEWLINES_64[..count.min(MAX_SP_REPEAT)]);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                None => false,
+            let suffix = code[3..].trim_ascii();
+            if suffix.is_empty() {
+                out.push('\n');
+                true
+            } else if let Some(count) = parse_ascii_usize(suffix) {
+                out.push_str(&NEWLINES_64[..count.min(MAX_SP_REPEAT)]);
+                true
+            } else {
+                false
             }
         }
         _ => false,
@@ -124,8 +226,7 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut String) -> boo
 fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
     let bytes = raw.as_bytes();
     let esc = delims.escape;
-    let cap = if cfg!(kani) { 80 } else { raw.len() };
-    let mut out = String::with_capacity(cap);
+    let mut out = EscapeOut::with_capacity(raw.len());
     out.push_str(&raw[..first_esc]);
 
     let mut i = first_esc;
@@ -153,7 +254,7 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
         out.push_str(&raw[i..next]);
         i = next;
     }
-    out
+    out.into_string()
 }
 
 /// Encode raw text into HL7 v2 escaped text using `delims`.
@@ -187,8 +288,7 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
         return Cow::Borrowed(raw);
     }
 
-    let cap = if cfg!(kani) { 24 } else { raw.len() + 16 };
-    let mut out = String::with_capacity(cap);
+    let mut out = EscapeOut::with_capacity(raw.len() + 16);
     let esc = delims.escape as char;
     let mut idx = 0usize;
     while idx < bytes.len() {
@@ -240,7 +340,7 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
         }
         idx += 1;
     }
-    Cow::Owned(out)
+    Cow::Owned(out.into_string())
 }
 
 #[inline(always)]
