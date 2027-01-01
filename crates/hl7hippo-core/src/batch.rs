@@ -10,12 +10,13 @@ use crate::tape::Parser;
 /// - Concatenated `MSH|...` archives (with `\r`, `\n`, or `\r\n` separators)
 /// - HL7 batch files wrapped in `FHS`/`BHS`/`BTS`/`FTS` envelopes
 pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
-    if input.is_empty() {
+    let raw_len = input.len();
+    if raw_len == 0 {
         return Vec::new();
     }
 
     // Strip leading UTF-8 BOM if present.
-    if input.len() >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF {
+    if raw_len >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF {
         input = &input[3..];
     }
 
@@ -35,7 +36,7 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
     // (eliminates intermediate `starts` Vec allocation).
     // Any valid non-MLLP HL7 v2 message requires at least an 8-byte `MSH|^~\&` header.
     let len = input.len();
-    if len < 8 {
+    if raw_len < 8 || len < 8 {
         return Vec::new();
     }
     #[cfg(not(kani))]

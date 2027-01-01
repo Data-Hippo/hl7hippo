@@ -113,15 +113,16 @@ fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
                 buf[n + 1] = 0x80 | (b & 0x3F);
                 n += 2;
             } else {
-                let mut tmp = [0u8; 4];
-                let sb = CP1252_80_9F[(b - 0x80) as usize]
-                    .encode_utf8(&mut tmp)
-                    .as_bytes();
-                let mut j = 0usize;
-                while j < sb.len() {
-                    buf[n] = sb[j];
-                    n += 1;
-                    j += 1;
+                let u = CP1252_80_9F[(b - 0x80) as usize] as u32;
+                if u < 0x800 {
+                    buf[n] = 0xC0 | ((u >> 6) as u8);
+                    buf[n + 1] = 0x80 | ((u & 0x3F) as u8);
+                    n += 2;
+                } else {
+                    buf[n] = 0xE0 | ((u >> 12) as u8);
+                    buf[n + 1] = 0x80 | (((u >> 6) & 0x3F) as u8);
+                    buf[n + 2] = 0x80 | ((u & 0x3F) as u8);
+                    n += 3;
                 }
             }
             i += 1;
