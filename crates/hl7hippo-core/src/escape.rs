@@ -35,7 +35,7 @@ impl EscapeOut {
         {
             let _ = cap;
             Self {
-                buf: Vec::from([0u8; 72]),
+                buf: Vec::from([0u8; 16]),
                 len: 0,
             }
         }
@@ -75,6 +75,26 @@ impl EscapeOut {
             let sb = s.as_bytes();
             let end = self.len + sb.len();
             self.buf[self.len..end].copy_from_slice(sb);
+            self.len = end;
+        }
+    }
+
+    #[inline(always)]
+    fn push_newlines(&mut self, count: usize) {
+        let n = count.min(MAX_SP_REPEAT);
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            self.inner.push_str(&NEWLINES_64[..n]);
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            let end = self.len + n;
+            if end > self.buf.len() {
+                let mut grown = Vec::from([0u8; 80]);
+                grown[..self.len].copy_from_slice(&self.buf[..self.len]);
+                self.buf = grown;
+            }
+            self.buf[self.len..end].copy_from_slice(&NEWLINES_64.as_bytes()[..n]);
             self.len = end;
         }
     }
@@ -218,7 +238,7 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut EscapeOut) -> 
                 out.push('\n');
                 true
             } else if let Some(count) = parse_ascii_usize(suffix) {
-                out.push_str(&NEWLINES_64[..count.min(MAX_SP_REPEAT)]);
+                out.push_newlines(count);
                 true
             } else {
                 false

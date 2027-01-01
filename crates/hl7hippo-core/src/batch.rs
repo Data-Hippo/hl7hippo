@@ -33,13 +33,17 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 
     // Fast path 2: Single-pass SIMD search for `MSH` at segment boundaries
     // (eliminates intermediate `starts` Vec allocation).
+    // Any valid non-MLLP HL7 v2 message requires at least an 8-byte `MSH|^~\&` header.
+    let len = input.len();
+    if len < 8 {
+        return Vec::new();
+    }
     #[cfg(not(kani))]
-    let mut out = Vec::with_capacity((input.len() >> 9).max(16));
+    let mut out = Vec::with_capacity((len >> 9).max(16));
     #[cfg(kani)]
     let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 4]);
     #[cfg(kani)]
     let mut out_len = 0usize;
-    let len = input.len();
     let mut prev_start: Option<usize> = None;
 
     let mut search_from = 0usize;

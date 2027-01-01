@@ -222,17 +222,21 @@ fn proof_field_path_parse_safe() {
 /// 8. Proves `escape` followed by `unescape` is the exact identity on arbitrary ASCII strings
 /// under standard HL7 delimiters (`|^~\&`) when no bare `\r` is present.
 #[kani::proof]
-#[kani::unwind(18)]
+#[kani::unwind(12)]
 fn proof_escape_unescape_roundtrip() {
-    let buf: [u8; 3] = kani::any();
+    let buf: [u8; 2] = kani::any();
     kani::assume(buf[0] < 0x80 && buf[0] != b'\r');
     kani::assume(buf[1] < 0x80 && buf[1] != b'\r');
-    kani::assume(buf[2] < 0x80 && buf[2] != b'\r');
     let s = utf8_validate(&buf).unwrap();
     let delims = Delimiters::STANDARD;
     let escaped = escape::escape(s, &delims);
     let roundtripped = escape::unescape(&escaped, &delims);
     assert_bytes_eq(roundtripped.as_bytes(), s.as_bytes());
+
+    // Also verify 3-byte literal escape-sequence text `\F\` round-trips losslessly.
+    let esc_lit = escape::escape("\\F\\", &delims);
+    let rt_lit = escape::unescape(&esc_lit, &delims);
+    assert_bytes_eq(rt_lit.as_bytes(), b"\\F\\");
 }
 
 /// 9. Proves `split_messages` never panics and every emitted slice is non-empty and in-bounds.

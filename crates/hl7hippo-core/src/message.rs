@@ -100,7 +100,7 @@ fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
     #[cfg(all(kani, not(feature = "pure-safe")))]
     {
         // Fixed-capacity buffer avoids `RawVec::grow_amortized` symbolic realloc blowup in CBMC.
-        let mut buf = vec![0u8; 16];
+        let mut buf = Vec::from([0u8; 16]);
         let mut n = 0usize;
         let mut i = 0usize;
         while i < bytes.len() {
