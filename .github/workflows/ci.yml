@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-test:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run Rust unit, integration, zero-alloc, and adversarial fuzz tests
+        run: cargo test --workspace --exclude hl7hippo-py
+      - name: Run clippy
+        run: cargo clippy --workspace --exclude hl7hippo-py --all-targets -- -D warnings
+      - name: Build release FFI cdylib
+        run: cargo build --release -p hl7hippo-ffi
+
+  c99-ffi-smoke:
+    name: C99 FFI Header & Link Check (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p hl7hippo-ffi
+      - name: Compile and run strict C99 FFI test
+        run: |
+          cat << 'EOF' > /tmp/test_ffi.c
+          #include <assert.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include "hl7hippo.h"
+          int main(void) {
+            const char *msg = "MSH|^~\\&|A|B|C|D|20260101||ADT^A01|C1|P|2.5\rPID|1||M1||DOE^JANE\r";
+            uint32_t tape[256];
+            int64_t n = hl7_parse_to_flat_tape_u32((const uint8_t *)msg, strlen(msg), tape, 256);
+            assert(n > 6);
+            assert(tape[0] == 2);
+            printf("C99 FFI OK (backend=%s, words=%lld)\n", hl7_simd_backend(), (long long)n);
+            return 0;
+          }
+          EOF
+          cc -std=c99 -Wall -Wextra -Werror -Icrates/hl7hippo-ffi/include /tmp/test_ffi.c -Ltarget/release -lhl7hippo_ffi -Wl,-rpath,$PWD/target/release -o /tmp/test_ffi
+          /tmp/test_ffi
+
+  python-test:
+    name: Python (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v4
+      - name: Install dependencies and build wheel
+        shell: bash
+        run: |
+          uv venv --python ${{ matrix.python }}
+          uv pip install maturin pytest pyarrow polars duckdb hl7 hl7apy hl7parser fhir.resources
+          if [ -f .venv/bin/activate ]; then source .venv/bin/activate; else source .venv/Scripts/activate; fi
+          maturin develop --release
+          pytest -v tests/

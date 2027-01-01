@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: hl7hippo
+Description: SIMD-accelerated, zero-allocation HL7 v2 parser C99/JNI FFI library
+Version: 0.1.0
+URL: https://github.com/Data-Hippo/hl7hippo
+Libs: -L${libdir} -lhl7hippo_ffi
+Cflags: -I${includedir}

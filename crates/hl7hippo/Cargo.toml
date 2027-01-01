@@ -1,0 +1,23 @@
+[package]
+name = "hl7hippo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["mllp", "fhir", "arrow"]
+mllp = ["dep:hl7hippo-mllp"]
+fhir = ["dep:hl7hippo-fhir"]
+arrow = ["dep:hl7hippo-arrow"]
+
+[dependencies]
+hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
+hl7hippo-mllp = { workspace = true, features = ["async"], optional = true }
+hl7hippo-fhir = { workspace = true, optional = true }
+hl7hippo-arrow = { workspace = true, optional = true }

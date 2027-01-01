@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "hl7hippo-bench-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hl7hippo = { path = "../../crates/hl7hippo" }
+hl7-parser = "0.3"
+hl7v2-parser = "1"
+hl7kit = "0.2"
+rayon = "1.10"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,20 @@
+[package]
+name = "hl7hippo-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "SIMD-accelerated, zero-allocation HL7 v2.x parser, tape indexer, path query engine, and builder."
+
+[features]
+default = []
+parallel = ["dep:rayon"]
+mmap = ["dep:memmap2"]
+
+[dependencies]
+rayon = { workspace = true, optional = true }
+memmap2 = { workspace = true, optional = true }

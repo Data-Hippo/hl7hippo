@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hl7hippo-core",
+    "crates/hl7hippo-mllp",
+    "crates/hl7hippo-fhir",
+    "crates/hl7hippo-arrow",
+    "crates/hl7hippo",
+    "crates/hl7hippo-py",
+    "crates/hl7hippo-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+repository = "https://github.com/Data-Hippo/hl7hippo"
+description = "SIMD-accelerated, zero-allocation HL7 v2 & FHIR R4/R5 engine for Rust and Python with zero-copy Arrow/Parquet support."
+keywords = ["hl7", "fhir", "healthcare", "simd", "arrow"]
+categories = ["parsing", "science", "encoding"]
+
+[workspace.dependencies]
+hl7hippo-core = { path = "crates/hl7hippo-core", version = "0.1.0", default-features = false }
+hl7hippo-mllp = { path = "crates/hl7hippo-mllp", version = "0.1.0", default-features = false }
+hl7hippo-fhir = { path = "crates/hl7hippo-fhir", version = "0.1.0" }
+hl7hippo-arrow = { path = "crates/hl7hippo-arrow", version = "0.1.0" }
+
+memmap2 = "0.9"
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ryu = "1.0"
+arrow-array = { version = "54", default-features = false, features = ["ffi"] }
+arrow-buffer = "54"
+arrow-data = { version = "54", default-features = false, features = ["ffi"] }
+arrow-schema = { version = "54", default-features = false, features = ["ffi"] }
+parquet = { version = "54", default-features = false, features = ["arrow", "zstd"] }
+tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.bench]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

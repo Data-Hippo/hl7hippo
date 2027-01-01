@@ -1,0 +1,22 @@
+[package]
+name = "hl7hippo-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Python bindings for hl7hippo powered by PyO3 and Arrow PyCapsule zero-copy FFI."
+
+[lib]
+name = "_hl7hippo"
+crate-type = ["cdylib"]
+
+[dependencies]
+hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
+hl7hippo-mllp = { workspace = true, default-features = false }
+hl7hippo-fhir.workspace = true
+hl7hippo-arrow.workspace = true
+arrow-array.workspace = true
+arrow-data.workspace = true
+arrow-schema.workspace = true
+pyo3.workspace = true
+rayon.workspace = true

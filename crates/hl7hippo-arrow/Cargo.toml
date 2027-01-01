@@ -1,0 +1,19 @@
+[package]
+name = "hl7hippo-arrow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "Zero-copy Apache Arrow and Parquet batch extraction engine for HL7 v2 archives."
+
+[dependencies]
+hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-schema.workspace = true
+parquet.workspace = true
+rayon.workspace = true

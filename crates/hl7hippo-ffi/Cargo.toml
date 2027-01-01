@@ -1,0 +1,18 @@
+[package]
+name = "hl7hippo-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "C99, CGo, Node.js FFI, and direct JNI bindings for hl7hippo-core."
+
+[lib]
+name = "hl7hippo_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+hl7hippo-core = { workspace = true, default-features = false }

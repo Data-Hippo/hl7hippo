@@ -1,0 +1,416 @@
+<div align="center">
+
+# `hl7hippo`
+
+**A SIMD-accelerated, zero-allocation HL7 v2 & bidirectional FHIR R4/R5 engine for Rust and Python — with streaming MLLP routing and zero-copy Apache Arrow, Polars, DuckDB, and Parquet support.**
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2021%20(MSRV%201.80)-orange.svg)](Cargo.toml)
+[![Zero Dependencies](https://img.shields.io/badge/hl7hippo--core-0%20dependencies-success.svg)](crates/hl7hippo-core/Cargo.toml)
+[![Python](https://img.shields.io/badge/Python-3.9%2B%20(abi3)-3776AB.svg)](pyproject.toml)
+[![SIMD](https://img.shields.io/badge/SIMD-NEON%20%7C%20AVX--512%20%7C%20AVX2%20%7C%20SSE2-brightgreen.svg)](docs/architecture.md)
+[![Arrow PyCapsule](https://img.shields.io/badge/Arrow-Zero--Copy%20PyCapsule-blueviolet.svg)](docs/architecture.md#4-zero-copy-apache-arrow-polars-duckdb--parquet-hl7hippo-arrow--hl7hippo-py)
+
+</div>
+
+---
+
+## Why `hl7hippo`?
+
+Healthcare data pipelines still spend enormous CPU and memory parsing decades-old HL7 v2 ER7 feeds, routing MLLP streams, converting messages to FHIR R4/R5, and loading clinical fields into analytics engines. Existing parsers eagerly construct heap-heavy ASTs — allocating **300 to 9,500+ heap objects per message** — even when you only need six fields or an `MSH` routing decision.
+
+`hl7hippo` applies **simdjson-style 2-stage SIMD indexing** to clinical messaging:
+
+- **4,780 MiB/s single-core / 36,094 MiB/s (35.2 GiB/s) 16-core** HL7 v2 parsing on small ADT messages — and **18,635 MiB/s single-core / 105,448 MiB/s (103.0 GiB/s) 16-core** on large radiology ORU reports with embedded 64 KiB base64 PDFs (Apple M4 Max, `aarch64-neon-64B`).
+- **0.0 heap allocations per message** in steady state via a flat, cache-friendly reusable `u32` tape (`FieldSpan` 8B, `SegmentEntry` 20B) — vs **299–9,581 allocs/msg** in peer Rust parsers.
+- **25 ns/msg (`40.8M msg/s`)** single-core `MSH`-only header routing via `parse_header` and `HeaderRouter` (zero allocations, zero body scan).
+- **Bidirectional HL7 v2 ↔ FHIR R4 (4.0.1) & R5 (5.0.0)** streaming directly from the tape to JSON / Bulk NDJSON without an intermediate DOM — **1.49M msg/s** parallel Bulk FHIR export, plus a zero-DOM streaming FHIR validator (**76× faster** than `fhir.resources` in Python, **104×** in Rust).
+- **Zero-copy Apache Arrow PyCapsule** (`__arrow_c_schema__`, `__arrow_c_array__`, `__arrow_c_stream__`): extract **100,000 mixed HL7 messages (66.1 MiB)** into an Arrow `RecordBatch` in **2.14 ms** (Rust), a multi-column **Polars `DataFrame` in 8.13 ms** (Python), or **Zstd Parquet on disk in 21.6 ms** (Rust) / **29.2 ms** (Python).
+
+---
+
+## Benchmarks at a Glance
+
+All numbers below are exact, quiet-machine measurements from [`benchmarks/results/summary.json`](benchmarks/results/summary.json) on an **Apple M4 Max** (16 cores, `arm64`, 128 GiB RAM, macOS 27.0.1, SIMD backend `aarch64-neon-64B`). See [Full Benchmark Report](docs/benchmarks.md) for all 65 verified rows, corpus specs, and reproduction commands.
+
+### Full Parse Throughput (`small_adt`, `medium_oru`, `large_oru`)
+
+| Library | Language | `small_adt` (MiB/s) | `small_adt` (µs/msg) | `medium_oru` (MiB/s) | `medium_oru` (µs/msg) | `large_oru` (MiB/s) | `large_oru` (µs/msg) | Allocs/msg (small / med / large) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`hl7hippo` (16-core SIMD)** | **Rust** | **36,094.31** | **0.012** | **23,171.73** | **0.057** | **105,447.78** | **1.003** | — |
+| **`hl7hippo` (batch parallel)** | **Python/Rust** | **8,824.02** | **0.050** | **10,476.49** | **0.127** | **12,514.63** | **8.449** | — |
+| **`hl7hippo` (1-core tape)** | **Rust** | **4,780.27** | **0.092** | **4,846.82** | **0.274** | **18,634.80** | **5.674** | **0.0 / 0.0 / 0.0** |
+| **`hl7hippo` (single-msg)** | **Python/Rust** | **1,542.51** | **0.286** | **2,032.34** | **0.655** | **11,627.00** | **9.094** | — |
+| `hl7kit` | Rust | 59.15 | 7.447 | 58.34 | 22.800 | 332.75 | 317.756 | 502 / 1,491 / 9,581 |
+| `hl7-parser` | Rust | 55.97 | 7.870 | 56.59 | 23.505 | 303.48 | 348.396 | 299 / 864 / 5,505 |
+| `hl7v2-parser` | Rust | 51.77 | 8.508 | 53.49 | 24.870 | 268.06 | 394.435 | 350 / 1,023 / 6,550.5 |
+| `esequiel378/hl7` | Go | 13.98 | 31.512 | 30.92 | 43.021 | 744.16 | 142.083 | — |
+| `hl7conv2` | Python/Rust | 18.53 | 23.774 | 22.51 | 59.098 | 174.69 | 605.252 | — |
+| `@redoxengine/redox-hl7-v2` | Node.js | 11.44 | 38.512 | 12.10 | 109.938 | 169.58 | 623.516 | — |
+| `HAPI HL7v2` (JIT warmed) | Java | 9.04 | 48.713 | 11.50 | 115.663 | 48.59 | 2,176.043 | — |
+| `hl7parser` | Python | 2.89 | 152.283 | 4.29 | 310.054 | 62.50 | 1,679.825 | — |
+| `python-hl7` | Python | 3.09 | 142.504 | 3.24 | 410.844 | 35.75 | 2,957.544 | — |
+| `hl7apy` | Python | 0.12 | 3,598.437 | 0.12 | 11,284.160 | 1.74 | 60,036.904 | — |
+
+> **Single-core speedup highlights (full parse):** **80.8×–83.1×** faster than `hl7kit` / `hl7-parser` (Rust), **156.8×–341.9×** faster than `esequiel378/hl7` (Go, small/medium), **400.6×–417.9×** faster than `@redoxengine/redox-hl7-v2` (Node.js), **421.5×–528.8×** faster than `HAPI HL7v2` (Java), **83.2×–90.3×** faster than `hl7conv2` (Python/Rust), and **499.2×–627.3×** faster than `python-hl7` (Python, single-message API).
+
+### Clinical Field Extraction (`medium_oru_extract`, 6 paths) & MLLP Header Routing
+
+All parsers extract `MSH.9.1`, `MSH.10`, `PID.3.1`, `PID.5.1`, `PV1.19`, and `OBX[0].5` across 5,000 ORU messages (cross-language checksum verified identical: `200,750` bytes).
+
+| Workload | Library | Language | Throughput (MiB/s) | Messages/s | Latency (µs/msg) | Allocs/msg |
+|---|---|---|---:|---:|---:|---:|
+| `small_adt_header_route` | **`hl7hippo` (`parse_header`)** | **Rust** | **17,952.20** | **40,753,948** | **0.025** (25 ns) | **0.0** |
+| `medium_oru_header_route` | **`hl7hippo` (`parse_header`)** | **Rust** | **52,030.43** | **39,113,225** | **0.026** (26 ns) | **0.0** |
+| `medium_oru_extract` | **`hl7hippo` (Arrow batch)** | **Python/Rust** | **8,998.83** | **6,764,755** | **0.148** | — |
+| `medium_oru_extract` | **`hl7hippo` (1-core compiled path)** | **Rust** | **4,338.01** | **3,261,047** | **0.307** | **0.0** |
+| `medium_oru_extract` | **`hl7hippo` (single-msg)** | **Python/Rust** | **1,039.65** | **781,545** | **1.280** | — |
+| `medium_oru_extract` | `hl7kit` | Rust | 55.14 | 41,453 | 24.124 | — |
+| `medium_oru_extract` | `hl7-parser` | Rust | 54.31 | 40,825 | 24.495 | — |
+| `medium_oru_extract` | `esequiel378/hl7` | Go | 30.33 | 22,797 | 43.866 | — |
+| `medium_oru_extract` | `@redoxengine/redox-hl7-v2` | Node.js | 11.48 | 8,631 | 115.864 | — |
+| `medium_oru_extract` | `HAPI HL7v2` | Java | 8.55 | 6,428 | 155.577 | — |
+| `medium_oru_extract` | `python-hl7` | Python | 3.09 | 2,321 | 430.905 | — |
+
+### 100,000-Message Mixed ETL (`batch_100k.hl7`, 66.11 MiB) & FHIR R4
+
+| Workload | Library | Language | Wall Time | Throughput (MiB/s) | Messages/s | Latency (µs/msg) |
+|---|---|---|---:|---:|---:|---:|
+| `batch_100k_arrow` (6 cols) | **`hl7hippo` (16-core Arrow)** | **Rust** | **2.14 ms** | **30,963.52** | **46,839,307** | **0.021** |
+| `batch_100k_polars` (6 cols) | **`hl7hippo` → Polars (Arrow)** | **Python/Rust** | **8.13 ms** | **8,131.35** | **12,300,501** | **0.081** |
+| `batch_100k_parquet` (6 cols) | **`hl7hippo` (16-core Zstd Parquet)** | **Rust** | **21.57 ms** | **3,064.71** | **4,636,060** | **0.216** |
+| `batch_100k_parquet` (6 cols) | **`hl7hippo` (`file_to_parquet`)** | **Python/Rust** | **29.17 ms** | **2,266.64** | **3,428,807** | **0.292** |
+| `batch_100k_fhir_ndjson` | **`hl7hippo` (v2 → FHIR R4 NDJSON)** | **Python/Rust** | **70.12 ms** | **942.73** | **1,426,099** | **0.701** |
+| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (16-core Bulk NDJSON)** | **Rust** | **3.36 ms** | **1,977.02** | **1,486,197** | **0.673** |
+| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (1-core direct JSON)** | **Rust** | **30.06 ms** | **221.25** | **166,320** | **6.013** |
+| `fhir_r4_parse` (5k Bundles) | **`hl7hippo` (typed FHIR parse)** | **Rust** | **38.08 ms** | **266.84** | **131,317** | **7.615** |
+| `fhir_r4_parse` (5k Bundles) | `fhirbolt` (`r4`) | Rust | 166.91 ms | 60.87 | 29,956 | 33.383 |
+| `fhir_r4_validate` (5k Bundles) | **`hl7hippo` (`validate_fhir`)** | **Rust** | **21.28 ms** | **477.36** | **234,920** | **4.257** |
+| `fhir_r4_validate` (5k Bundles) | **`hl7hippo` (`validate_fhir`)** | **Python/Rust** | **29.24 ms** | **347.45** | **170,987** | **5.848** |
+| `fhir_r4_validate` (n=500) | `fhir.resources` (Pydantic) | Python | 222.24 ms | 4.52 | 2,250 | 444.471 |
+
+---
+
+## Feature Comparison Matrix
+
+| Library | Lang | SIMD 64B Scan | 0-Alloc Steady State | Sub-100ns Header Router | Streaming MLLP | HL7 v2 ↔ FHIR R4/R5 | FHIR Validation | Zero-Copy Arrow / Polars / Parquet | Legacy Win-1252 / Custom Delims |
+|---|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **`hl7hippo`** | **Rust + Python** | **Yes (NEON/AVX2/SSE2)** | **Yes (0.0/msg)** | **Yes (25 ns)** | **Sync + Tokio** | **Bidirectional R4/R5 + NDJSON** | **Zero-DOM R4/R5** | **Yes (PyCapsule + Zstd)** | **Yes** |
+| `hl7-parser` | Rust | No | No (299–5,505) | No | No | No | No | No | Custom delims |
+| `hl7v2-parser` | Rust | No | No (350–6,550.5) | No | No | No | No | No | Custom delims |
+| `hl7kit` | Rust | No | No (502–9,581) | No | No | No | No | No | Custom delims |
+| `python-hl7` | Python | No | No | No | MLLP client | No | No | No | Custom delims |
+| `hl7apy` | Python | No | No | No | No | No | No | No | Custom delims |
+| `hl7parser` | Python | No | No | No | No | No | No | No | Custom delims |
+| `hl7conv2` | Python/Rust | No | No | No | No | JSON only | No | No | Custom delims |
+| `HAPI HL7v2` | Java | No | No | No | Yes | Separate (`hapi-fhir`) | Separate | No | Yes |
+| `esequiel378/hl7` | Go | No | No | No | No | No | No | No | Custom delims |
+| `@redoxengine/redox-hl7-v2` | Node.js | No | No | No | No | No | No | No | Custom delims |
+| `fhirbolt` | Rust | No | No | No | No | FHIR only (no v2) | Typed model | No | N/A |
+| `fhir.resources` | Python | No | No | No | No | FHIR only (no v2) | Pydantic R4B/R5 | No | N/A |
+
+---
+
+## Architecture Overview
+
+```text
+Raw HL7 bytes / MmapArchive / MLLP TCP stream
+        │
+        ├──► parse_header() ──► SIMD scan_64_struct_only (MSH line only, 25 ns, 0 allocs) ──► HeaderRouter
+        │
+        ▼
+Stage 1: 64B SIMD Structural Scanner (NEON vpaddq / AVX2 movemask / SSE2)
+         + 128B Nibble-LUT Plain-Chunk Skipper (vqtbl1q_u8 / vpshufb, 0 false positives)
+        │
+        ▼
+Stage 2: Reusable Flat u32 Tape (TapeWriter raw-pointer arena, 0.0 allocs/msg)
+         • FieldSpan    (8B): start: u32 | len (30b) | FLAG_VERBATIM | FLAG_HAS_ESCAPE
+         • SegmentEntry (20B): packed id_u32 | start | end | first_field | field_count
+        │
+        ├──► Lazy Zero-Copy Queries (FieldPath, Cow<&str>, lazy unescape + Win-1252 fallback)
+        ├──► Direct Tape → FHIR R4/R5 JSON & Parallel Bulk NDJSON (no intermediate DOM)
+        └──► Rayon Thread-Local Arenas → Contiguous Arrow StringArrays
+                   ├──► Arrow PyCapsule (__arrow_c_schema__ / __arrow_c_array__ / __arrow_c_stream__)
+                   │         └──► Zero-copy Polars / PyArrow / DuckDB
+                   └──► Zstd Parquet (file_to_parquet / archive_to_parquet)
+```
+
+Read the full deep dive in [`docs/architecture.md`](docs/architecture.md).
+
+---
+
+## Installation
+
+### Python (3.9+, `abi3`)
+
+```bash
+pip install hl7hippo
+
+# Optional analytics integrations
+pip install "hl7hippo[polars,arrow,duckdb]"
+```
+
+Building from source with `maturin`:
+
+```bash
+maturin develop --release
+```
+
+### Rust (Edition 2024)
+
+Add the umbrella crate (all features enabled by default: `mllp`, `fhir`, `arrow`):
+
+```toml
+[dependencies]
+hl7hippo = "0.1"
+```
+
+Or depend on individual subcrates (`hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`) with fine-grained feature flags (`parallel`, `mmap`, `async`).
+
+---
+
+## Python Quickstart
+
+### 1. Single-Message Parsing, Path Queries, ACK & PHI Redaction
+
+```python
+import hl7hippo
+
+raw = (
+    "MSH|^~\\&|HIS_APP|METRO_HOSP|RIS_APP|RAD_DEPT|20260115143022||ADT^A01^ADT_A01|MSG00001|P|2.5.1\r"
+    "PID|1||MRN12345^^^METRO^MR~SSN999^^^SSA^SS||DOE^JANE^M^JR||19840719|F\r"
+    "PV1|1|I|ICU^201^A^METRO||||123456^SMITH^ROBERT^A^^^MD||||||||||||V987654\r"
+    "OBX|1|NM|8302-2^Body height^LN||168|cm|150-190|N|||F\r"
+    "OBX|2|ST|NOTE^Clinical Note^L||Patient reports \\F\\mild\\F\\ pain \\.br\\Line 2\r"
+)
+
+msg = hl7hippo.parse(raw)  # lazy Rust-backed view (strict=True for strict HL7 validation)
+print(msg.message_type, msg.trigger_event, msg.control_id)  # ADT A01 MSG00001
+print(msg["PID.3(0).1"], msg["PID.3(1).1"])                 # MRN12345 SSN999
+print(msg["PID.5.1"], msg["PID.5.2"])                       # DOE JANE
+print(msg["OBX[0].5"])                                      # 168
+print(msg["OBX[1].5"])                                      # Patient reports |mild| pain \nLine 2
+print(msg.get("ZZZ.1"))                                     # None
+
+# Generate an HL7 v2 ACK (AA, AE, AR, CA, CE, CR)
+ack_bytes = msg.ack("AA", "Accepted")
+
+# De-identify / redact PHI fields (segment_id, 1-based field index)
+redacted_bytes = msg.redact([("PID", 5), ("PID", 7)], replacement="REDACTED")
+```
+
+### 2. Streaming MLLP Framing & Sub-100ns Header Routing
+
+```python
+import hl7hippo
+
+# MSH-only header inspection (never parses PID/OBX/attachments)
+hdr = hl7hippo.parse_header(raw)
+print(hdr.sending_app, hdr.message_type, hdr.trigger_event, hdr.control_id)
+
+# Declarative MSH header router
+router = hl7hippo.HeaderRouter(default_destination="dead-letter")
+router.add_rule("adt-ingest", message_type="ADT", sending_app="HIS_APP")
+router.add_rule("lab-results", message_type="ORU", trigger_event="R01")
+print(router.route(raw))  # "adt-ingest"
+
+# Streaming MLLP framing & TCP chunk decoding
+wire = hl7hippo.mllp_frame(raw)
+decoder = hl7hippo.MllpDecoder()
+for i in range(0, len(wire), 16):
+    for frame in decoder.feed(wire[i : i + 16]):
+        print("Decoded frame:", hl7hippo.parse_header(frame).control_id)
+```
+
+### 3. Bidirectional HL7 v2 ↔ FHIR R4 / R5 & Zero-DOM Validation
+
+```python
+import hl7hippo
+
+# HL7 v2 -> FHIR R4 (4.0.1) or R5 (5.0.0) transaction Bundle JSON
+fhir_r4 = hl7hippo.to_fhir_json(raw, version="R4")
+fhir_r5 = hl7hippo.to_fhir_json(raw, version="R5")
+
+# Validate FHIR R4 or R5 JSON (zero-DOM Rust streaming validator)
+report = hl7hippo.validate_fhir(fhir_r4, version="R4")
+assert report["valid"], report["issues"]
+
+# Reverse: FHIR R4/R5 JSON resource or Bundle -> HL7 v2.5.1 ER7 bytes
+hl7_roundtrip = hl7hippo.fhir_to_hl7(fhir_r4)
+
+# Parallel Bulk FHIR NDJSON export across a multi-message buffer (GIL released)
+with open("benchmarks/data/batch_100k.hl7", "rb") as f:
+    ndjson_bytes = hl7hippo.batch_to_fhir_ndjson(f.read(), version="R4")
+```
+
+### 4. 100k Batch Extraction → Zero-Copy Polars, DuckDB, PyArrow & Zstd Parquet
+
+```python
+import duckdb
+import polars as pl
+import pyarrow as pa
+import hl7hippo
+
+paths = ["MSH.9.1", "MSH.10", "PID.3.1", "PID.5.1", "PV1.19", "OBX[0].5"]
+cols = ["msg_type", "control_id", "mrn", "last_name", "visit_id", "obx_val"]
+
+with open("benchmarks/data/batch_100k.hl7", "rb") as f:
+    raw_batch = f.read()
+
+# Parallel SIMD extraction into a zero-copy ArrowBatch (GIL released)
+batch = hl7hippo.extract_arrow(raw_batch, paths=paths, columns=cols)
+
+# Zero-copy Polars DataFrame via __arrow_c_stream__
+df = pl.DataFrame(batch)
+print(df.head())
+
+# Zero-copy PyArrow Table + DuckDB SQL
+tbl = pa.table(batch)
+summary = duckdb.sql(
+    "SELECT msg_type, COUNT(*) AS n FROM tbl GROUP BY msg_type ORDER BY n DESC"
+).fetchall()
+
+# End-to-end Rust mmap -> SIMD -> Arrow -> Zstd Parquet (no Python buffer copy)
+row_count = hl7hippo.file_to_parquet(
+    "benchmarks/data/batch_100k.hl7",
+    "clinical_extract.parquet",
+    paths=paths,
+    columns=cols,
+)
+```
+
+---
+
+## Rust Quickstart
+
+### 1. Zero-Allocation Reusable Tape & Compiled `FieldPath`
+
+```rust
+use hl7hippo::{AckCode, FieldPath, Parser, generate_ack};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = concat!(
+        "MSH|^~\\&|HIS_APP|METRO_HOSP|RIS_APP|RAD_DEPT|20260115143022||ADT^A01|MSG00001|P|2.5.1\r",
+        "PID|1||MRN12345^^^METRO^MR||DOE^JANE||19840719|F\r",
+        "OBX|1|NM|8302-2^Body height^LN||168|cm|150-190|N|||F\r",
+    )
+    .as_bytes();
+
+    // Reuse a single Parser across millions of messages -> 0.0 heap allocations/msg
+    let mut parser = Parser::new();
+    let mrn_path = FieldPath::parse("PID.3.1")?;
+    let obx_path = FieldPath::parse("OBX[0].5")?;
+
+    let msg = parser.parse(raw)?;
+    println!("MRN: {:?}", msg.query_path(&mrn_path));
+    println!("OBX-5: {:?}", msg.query_path(&obx_path));
+
+    let ack = generate_ack(&msg, AckCode::AA, Some("Accepted"));
+    assert!(!ack.is_empty());
+    Ok(())
+}
+```
+
+### 2. Sub-50ns Header Routing & Async Tokio MLLP Server
+
+```rust
+use hl7hippo::mllp::{HeaderRouter, RouteRule, async_io};
+use hl7hippo::{AckCode, Parser, generate_ack};
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let mut router = HeaderRouter::new().with_default("default-queue");
+    router
+        .add_rule(RouteRule::new("adt-queue").message_type("ADT"))
+        .add_rule(RouteRule::new("rad-results").message_type("ORU").sending_app("PACS_RIS"));
+
+    async_io::serve_async("127.0.0.1:2575", move |payload| {
+        let _dest = router.route(payload).ok().flatten();
+        let mut parser = Parser::new();
+        let msg = parser.parse(payload).ok()?;
+        Some(generate_ack(&msg, AckCode::AA, Some("OK")))
+    })
+    .await
+}
+```
+
+### 3. Direct Tape → FHIR R4/R5, Validation & `MmapArchive` → Zstd Parquet
+
+```rust
+use hl7hippo::arrow::{ColumnSpec, archive_to_parquet};
+use hl7hippo::fhir::{
+    FhirVersion, fhir_json_to_hl7_v2, to_fhir_bundle_json, validate_fhir_json,
+};
+use hl7hippo::{ParseMode, Parser};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = b"MSH|^~\\&|LAB|HOSP|EHR|HOSP|20260301101500||ORU^R01|ORU999|P|2.5.1\r\
+                PID|1||MRN42^^^HOSP^MR||SMITH^ALICE||19900512|F\r\
+                OBR|1|PL100|FL200|24323-8^CMP^LN|||20260301100000||||||||||||||||||F\r\
+                OBX|1|NM|2345-7^Glucose^LN||95|mg/dL|70-99|N|||F\r";
+
+    let mut parser = Parser::new();
+    let msg = parser.parse(raw)?;
+
+    // Direct streaming HL7 v2 -> FHIR R4 / R5 Bundle JSON
+    let fhir_json = to_fhir_bundle_json(&msg, FhirVersion::R4);
+    let report = validate_fhir_json(fhir_json.as_bytes(), FhirVersion::R4);
+    assert!(report.valid);
+
+    // Reverse FHIR -> HL7 v2.5.1 ER7
+    let v2_bytes = fhir_json_to_hl7_v2(fhir_json.as_bytes())?;
+    assert!(v2_bytes.starts_with(b"MSH|"));
+
+    // End-to-end memory-mapped archive -> Rayon SIMD -> Arrow -> Zstd Parquet
+    let specs = vec![
+        ColumnSpec::named("msg_type", "MSH.9.1")?,
+        ColumnSpec::named("control_id", "MSH.10")?,
+        ColumnSpec::named("mrn", "PID.3.1")?,
+        ColumnSpec::named("last_name", "PID.5.1")?,
+    ];
+    let rows = archive_to_parquet(
+        "benchmarks/data/batch_100k.hl7",
+        "out.parquet",
+        &specs,
+        ParseMode::Lenient,
+    )?;
+    println!("Wrote {rows} rows to Parquet");
+    Ok(())
+}
+```
+
+---
+
+## Correctness & Standards Verification
+
+Speed means nothing without clinical accuracy. `hl7hippo` is verified by **31 Rust tests** (0 warnings) and **85 Python integration & differential tests**:
+
+- **Zero-Allocation Proof (`crates/hl7hippo-core/tests/zero_alloc.rs`)**: Uses a global counting allocator to assert strictly **0 heap allocations** in steady-state `Parser::parse`, `query_path`, and `parse_header`.
+- **Adversarial Fuzz & SIMD Boundary Suite (`crates/hl7hippo-core/tests/adversarial_fuzz.rs` + `fuzz/`)**: Exercises >10,000 hostile, truncated, non-UTF-8, escape-heavy, and SIMD-boundary-aligned inputs on every `cargo test` run, plus a `cargo-fuzz` libFuzzer target covering `Parser`, `parse_header`, `split_messages`, `hl7hippo-fhir`, and `hl7hippo-ffi`.
+- **100% Synthetic Data (Zero PHI)**: All test fixtures and benchmark corpora generated by `benchmarks/generate_corpus.py` are deterministic synthetic clinical messages containing zero real patient health information (PHI).
+- **Fair Architectural Comparison**: Peer libraries such as `hl7-parser`, `hl7v2-parser`, `hl7kit`, `HAPI HL7v2`, `python-hl7`, and `hl7apy` eagerly materialize full DOM/AST object trees (and in `hl7apy`/`HAPI`, rich schema-typed trees), whereas `hl7hippo` emits a flat SIMD tape with lazy sub-element slicing and on-demand unescaping. Both raw parse and real-world 6-field clinical extraction workloads are reported side by side so trade-offs stay transparent.
+- **Cross-Library Differential Parity (`tests/test_differential.py`)**: Verified identical field extraction against `python-hl7`, `hl7apy`, `hl7parser`, and `hl7conv2` across ADT, ORU, ORM, OMG, SIU, MDM, custom delimiters, escapes, repetitions, Z-segments, and trailing pipes.
+- **Official `fhir.resources` (8.4.0) Pydantic Validation**: **11/11 FHIR R4B** Bundles and **11/11 FHIR R5 (5.0.0)** Bundles generated from all 5 clinical message families (`ADT`, `ORU`, `ORM`/`OMG`, `SIU`, `MDM`) pass strict `model_validate_json(...)` validation, with proper transaction requests (`{"method":"PUT","url":"<ResourceType>/<id>"}`) and cross-version R4↔R5 schema checks (`Encounter.class`/`period`/`actualPeriod`, `ServiceRequest.code` `CodeableConcept` vs `CodeableReference`, `DocumentReference.context` object vs array). All **5,000/5,000** benchmark FHIR R4 bundles validate cleanly under `validate_fhir`.
+
+---
+
+## Reproducing Benchmarks & Tests
+
+```bash
+# 1. Run full Rust test suite (all crates + zero-allocation verification)
+cargo test --workspace
+
+# 2. Build & install release Python wheel, then run all 85 Python + differential tests
+maturin develop --release
+.venv/bin/pytest -v tests/
+
+# 3. Run the complete 5-language benchmark suite (Rust, Python, Go, Java HAPI, Node.js)
+.venv/bin/python benchmarks/run_all.py
+# Consolidated output is written to benchmarks/results/summary.json
+```
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

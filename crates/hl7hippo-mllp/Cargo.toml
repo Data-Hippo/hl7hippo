@@ -1,0 +1,19 @@
+[package]
+name = "hl7hippo-mllp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "Zero-copy streaming MLLP (Minimum Lower Layer Protocol) framer, sync/async transport, and sub-microsecond HL7 header router."
+
+[features]
+default = ["async"]
+async = ["dep:tokio"]
+
+[dependencies]
+hl7hippo-core.workspace = true
+tokio = { workspace = true, optional = true }

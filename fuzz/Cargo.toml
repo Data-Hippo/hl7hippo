@@ -1,0 +1,21 @@
+[package]
+name = "hl7hippo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hl7hippo-core = { path = "../crates/hl7hippo-core" }
+hl7hippo-fhir = { path = "../crates/hl7hippo-fhir" }
+hl7hippo-ffi = { path = "../crates/hl7hippo-ffi" }
+
+[[bin]]
+name = "fuzz_parse"
+path = "fuzz_targets/fuzz_parse.rs"
+test = false
+doc = false
+bench = false
