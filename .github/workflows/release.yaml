@@ -18,7 +18,7 @@ jobs:
         include:
           - runner: ubuntu-22.04
             target: x86_64
-          - runner: ubuntu-22.04-arm
+          - runner: ubuntu-24.04-arm
             target: aarch64
     steps:
       - uses: actions/checkout@v4
@@ -33,14 +33,10 @@ jobs:
           path: dist
 
   build-wheels-macos:
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-14
     strategy:
       matrix:
-        include:
-          - runner: macos-14
-            target: aarch64-apple-darwin
-          - runner: macos-13
-            target: x86_64-apple-darwin
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
       - uses: actions/checkout@v4
       - uses: PyO3/maturin-action@v1
@@ -86,13 +82,13 @@ jobs:
           - os: ubuntu-22.04
             triple: x86_64-unknown-linux-gnu
             lib: libhl7hippo_ffi.so
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-24.04-arm
             triple: aarch64-unknown-linux-gnu
             lib: libhl7hippo_ffi.so
           - os: macos-14
             triple: aarch64-apple-darwin
             lib: libhl7hippo_ffi.dylib
-          - os: macos-13
+          - os: macos-14
             triple: x86_64-apple-darwin
             lib: libhl7hippo_ffi.dylib
           - os: windows-latest
@@ -101,12 +97,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p hl7hippo-ffi
+        with:
+          targets: ${{ matrix.triple }}
+      - run: cargo build --release --target ${{ matrix.triple }} -p hl7hippo-ffi
       - name: Package FFI archive
         shell: bash
         run: |
           mkdir -p pkg/lib pkg/include pkg/lib/pkgconfig
-          cp target/release/${{ matrix.lib }} pkg/lib/
+          cp target/${{ matrix.triple }}/release/${{ matrix.lib }} pkg/lib/
           cp crates/hl7hippo-ffi/include/hl7hippo.h pkg/include/
           cp crates/hl7hippo-ffi/hl7hippo.pc.in pkg/lib/pkgconfig/hl7hippo.pc.in
           tar -czf hl7hippo-ffi-${{ matrix.triple }}.tar.gz -C pkg .
@@ -122,7 +120,7 @@ jobs:
       - build-wheels-windows
       - build-sdist
       - build-ffi-binaries
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -139,7 +137,8 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
-      - name: Create GitHub Release with FFI artifacts
+      - name: Attach FFI artifacts to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
