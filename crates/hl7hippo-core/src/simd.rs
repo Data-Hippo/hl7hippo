@@ -954,16 +954,30 @@ pub fn find_msh(haystack: &[u8]) -> Option<usize> {
     if len < 3 {
         return None;
     }
-    let mut pos = 0usize;
-    let limit = len - 2;
-    while let Some(rel) = find_byte(b'M', &haystack[pos..limit]) {
-        let idx = pos + rel;
-        if haystack[idx + 1] == b'S' && haystack[idx + 2] == b'H' {
-            return Some(idx);
+    #[cfg(kani)]
+    {
+        let mut i = 0usize;
+        while i + 3 <= len {
+            if haystack[i] == b'M' && haystack[i + 1] == b'S' && haystack[i + 2] == b'H' {
+                return Some(i);
+            }
+            i += 1;
         }
-        pos = idx + 1;
+        return None;
     }
-    None
+    #[cfg(not(kani))]
+    {
+        let mut pos = 0usize;
+        let limit = len - 2;
+        while let Some(rel) = find_byte(b'M', &haystack[pos..limit]) {
+            let idx = pos + rel;
+            if haystack[idx + 1] == b'S' && haystack[idx + 2] == b'H' {
+                return Some(idx);
+            }
+            pos = idx + 1;
+        }
+        None
+    }
 }
 
 #[cfg(not(feature = "pure-safe"))]

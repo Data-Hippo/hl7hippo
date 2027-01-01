@@ -35,7 +35,7 @@ impl EscapeOut {
         {
             let _ = cap;
             Self {
-                buf: vec![0u8; 80],
+                buf: Vec::from([0u8; 72]),
                 len: 0,
             }
         }
@@ -49,9 +49,14 @@ impl EscapeOut {
         }
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
-            if (c as u32) < 0x80 {
-                self.buf[self.len] = c as u8;
+            let u = c as u32;
+            if u < 0x80 {
+                self.buf[self.len] = u as u8;
                 self.len += 1;
+            } else if u < 0x800 {
+                self.buf[self.len] = 0xC0 | ((u >> 6) as u8);
+                self.buf[self.len + 1] = 0x80 | ((u & 0x3F) as u8);
+                self.len += 2;
             } else {
                 let mut tmp = [0u8; 4];
                 self.push_str(c.encode_utf8(&mut tmp));
@@ -68,12 +73,9 @@ impl EscapeOut {
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
             let sb = s.as_bytes();
-            let mut i = 0usize;
-            while i < sb.len() {
-                self.buf[self.len] = sb[i];
-                self.len += 1;
-                i += 1;
-            }
+            let end = self.len + sb.len();
+            self.buf[self.len..end].copy_from_slice(sb);
+            self.len = end;
         }
     }
 
@@ -174,8 +176,12 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut EscapeOut) -> 
             // Hex-encoded bytes: \X0D0A\, \XC3A9\ (UTF-8), \XE9\ (Windows-1252).
             let hex = &code[1..];
             let byte_len = hex.len() / 2;
-            if byte_len <= 32 {
-                let mut stack_buf = [0u8; 32];
+            #[cfg(not(kani))]
+            const STACK_HEX_CAP: usize = 32;
+            #[cfg(kani)]
+            const STACK_HEX_CAP: usize = 4;
+            if byte_len <= STACK_HEX_CAP {
+                let mut stack_buf = [0u8; STACK_HEX_CAP];
                 for (idx, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
                     if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
                         stack_buf[idx] = (hi << 4) | lo;

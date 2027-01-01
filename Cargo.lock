@@ -341,7 +341,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hl7hippo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hl7hippo-arrow",
  "hl7hippo-core",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "hl7hippo-arrow"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "hl7hippo-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memmap2",
  "rayon",
@@ -371,14 +371,14 @@ dependencies = [
 
 [[package]]
 name = "hl7hippo-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hl7hippo-core",
 ]
 
 [[package]]
 name = "hl7hippo-fhir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hl7hippo-core",
  "rayon",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "hl7hippo-mllp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hl7hippo-core",
  "tokio",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "hl7hippo-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arrow-array",
  "arrow-data",

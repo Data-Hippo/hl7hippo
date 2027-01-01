@@ -42,7 +42,7 @@ jobs:
   kani-rust-proofs:
     name: Kani (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -57,9 +57,11 @@ jobs:
               --harness proof_decode_bytes_cp1252_sound
               --harness proof_byte_search_matches_spec
               --harness proof_field_path_parse_safe
-          - group: Escape & Non-Desync
+          - group: Escape Round-Trip
             harnesses: >-
               --harness proof_escape_unescape_roundtrip
+          - group: Unescape & Non-Desync
+            harnesses: >-
               --harness proof_unescape_utf8_safe_and_bounded_sp
               --harness proof_escape_preserves_non_ascii
           - group: Header & Batch

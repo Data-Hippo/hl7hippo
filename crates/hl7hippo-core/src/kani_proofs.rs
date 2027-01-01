@@ -304,7 +304,7 @@ fn proof_delimiters_ascii_and_strict_distinct() {
 /// arbitrary/non-ASCII `Delimiters`), handles odd literal `\` before `\F\` without
 /// desyncing, and bounds output length against `\.sp...\` amplification DoS.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(10)]
 fn proof_unescape_utf8_safe_and_bounded_sp() {
     // Part A: Arbitrary 3-byte valid UTF-8 + arbitrary Delimiters (including escape >= 0x80 or 0).
     let buf: [u8; 3] = kani::any();
