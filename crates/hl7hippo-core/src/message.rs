@@ -85,7 +85,12 @@ const CP1252_80_9F: [char; 32] = [
 #[cold]
 #[inline(never)]
 fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
-    let mut out = String::with_capacity(bytes.len() + (bytes.len() >> 2));
+    let cap = if cfg!(kani) {
+        bytes.len() * 3
+    } else {
+        bytes.len() + (bytes.len() >> 2)
+    };
+    let mut out = String::with_capacity(cap);
     for &b in bytes {
         if !(0x80..0xA0).contains(&b) {
             out.push(b as char);

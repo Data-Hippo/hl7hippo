@@ -51,14 +51,13 @@ def unescape (d : Delimiters) : List UInt8 → List UInt8
               else if c = 0x52 then d.rep :: unescape d tail
               else if c = 0x45 then d.esc :: unescape d tail
               else if c = 0x54 then d.sub :: unescape d tail
-              else b :: unescape d rest
-            else b :: unescape d rest
-        | _ => b :: unescape d rest
+              else b :: unescape d (c :: e2 :: tail)
+            else b :: unescape d (c :: e2 :: tail)
+        | other => b :: unescape d other
       else
         b :: unescape d rest
 
-private theorem unescape_nil (d : Delimiters) : unescape d [] = [] := by
-  simp only [unescape]
+private theorem unescape_nil (d : Delimiters) : unescape d [] = [] := rfl
 
 private theorem unescape_cons (d : Delimiters) (b : UInt8) (rest : List UInt8) :
     unescape d (b :: rest) =
@@ -71,12 +70,17 @@ private theorem unescape_cons (d : Delimiters) (b : UInt8) (rest : List UInt8) :
               else if c = 0x52 then d.rep :: unescape d tail
               else if c = 0x45 then d.esc :: unescape d tail
               else if c = 0x54 then d.sub :: unescape d tail
-              else b :: unescape d rest
-            else b :: unescape d rest
-        | _ => b :: unescape d rest
+              else b :: unescape d (c :: e2 :: tail)
+            else b :: unescape d (c :: e2 :: tail)
+        | other => b :: unescape d other
       else
         b :: unescape d rest := by
-  rw [unescape.eq_2]
+  cases rest with
+  | nil => rfl
+  | cons c rest' =>
+      cases rest' with
+      | nil => rfl
+      | cons e2 tail => rfl
 
 /--
 **Theorem 6 (Escape / Unescape Lossless Round-Trip)**:

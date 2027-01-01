@@ -640,25 +640,139 @@ unsafe fn scan_64_scalar(ptr: *const u8, field_sep: u8, escape_char: u8) -> Chun
 #[cfg(not(feature = "pure-safe"))]
 pub use hw_scan::scan_64;
 
-/// Pure-safe 64-byte structural scanner (used under `feature = "pure-safe"`).
+/// 64-bit SWAR byte equality: sets MSB (`0x80`) of every byte lane equal to `splat`.
+#[cfg(any(
+    feature = "pure-safe",
+    kani,
+    not(any(target_arch = "aarch64", target_arch = "x86_64"))
+))]
+#[inline(always)]
+fn swar_eq(word: u64, splat: u64) -> u64 {
+    let x = word ^ splat;
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
+/// 2-instruction SWAR movemask (formally verified by Lean 4 `swar_movemask_exact`).
+#[cfg(feature = "pure-safe")]
+#[inline(always)]
+fn swar_movemask(eq: u64) -> u64 {
+    (eq >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56
+}
+
+/// Pure-safe 64-byte SWAR structural scanner (8 bytes/word, 0 `unsafe`, branchless movemask).
 #[cfg(feature = "pure-safe")]
 #[inline(always)]
 fn scan_64_safe(chunk: &[u8], field_sep: u8, escape_char: u8) -> ChunkMasks {
-    let block = &chunk[..64];
-    let mut sep = 0u64;
-    let mut term = 0u64;
-    let mut esc = 0u64;
-    for (i, &b) in block.iter().enumerate() {
-        let bit = 1u64 << i;
-        if b == field_sep {
-            sep |= bit;
-        } else if b == b'\r' || b == b'\n' {
-            term |= bit;
-        } else if b == escape_char {
-            esc |= bit;
-        }
-    }
+    let b: &[u8; 64] = (&chunk[..64]).try_into().unwrap();
+    let s_sep = u64::from_le_bytes([field_sep; 8]);
+    let s_cr = u64::from_le_bytes([b'\r'; 8]);
+    let s_lf = u64::from_le_bytes([b'\n'; 8]);
+    let s_esc = u64::from_le_bytes([escape_char; 8]);
+
+    let w0 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    let w1 = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+    let w2 = u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]);
+    let w3 = u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]);
+    let w4 = u64::from_le_bytes([b[32], b[33], b[34], b[35], b[36], b[37], b[38], b[39]]);
+    let w5 = u64::from_le_bytes([b[40], b[41], b[42], b[43], b[44], b[45], b[46], b[47]]);
+    let w6 = u64::from_le_bytes([b[48], b[49], b[50], b[51], b[52], b[53], b[54], b[55]]);
+    let w7 = u64::from_le_bytes([b[56], b[57], b[58], b[59], b[60], b[61], b[62], b[63]]);
+
+    let s0 = swar_eq(w0, s_sep);
+    let s1 = swar_eq(w1, s_sep);
+    let s2 = swar_eq(w2, s_sep);
+    let s3 = swar_eq(w3, s_sep);
+    let s4 = swar_eq(w4, s_sep);
+    let s5 = swar_eq(w5, s_sep);
+    let s6 = swar_eq(w6, s_sep);
+    let s7 = swar_eq(w7, s_sep);
+
+    let t0 = swar_eq(w0, s_cr) | swar_eq(w0, s_lf);
+    let t1 = swar_eq(w1, s_cr) | swar_eq(w1, s_lf);
+    let t2 = swar_eq(w2, s_cr) | swar_eq(w2, s_lf);
+    let t3 = swar_eq(w3, s_cr) | swar_eq(w3, s_lf);
+    let t4 = swar_eq(w4, s_cr) | swar_eq(w4, s_lf);
+    let t5 = swar_eq(w5, s_cr) | swar_eq(w5, s_lf);
+    let t6 = swar_eq(w6, s_cr) | swar_eq(w6, s_lf);
+    let t7 = swar_eq(w7, s_cr) | swar_eq(w7, s_lf);
+
+    let e0 = swar_eq(w0, s_esc);
+    let e1 = swar_eq(w1, s_esc);
+    let e2 = swar_eq(w2, s_esc);
+    let e3 = swar_eq(w3, s_esc);
+    let e4 = swar_eq(w4, s_esc);
+    let e5 = swar_eq(w5, s_esc);
+    let e6 = swar_eq(w6, s_esc);
+    let e7 = swar_eq(w7, s_esc);
+
+    let sep = if (s0 | s1 | s2 | s3 | s4 | s5 | s6 | s7) == 0 {
+        0
+    } else {
+        swar_movemask(s0)
+            | (swar_movemask(s1) << 8)
+            | (swar_movemask(s2) << 16)
+            | (swar_movemask(s3) << 24)
+            | (swar_movemask(s4) << 32)
+            | (swar_movemask(s5) << 40)
+            | (swar_movemask(s6) << 48)
+            | (swar_movemask(s7) << 56)
+    };
+
+    let term = if (t0 | t1 | t2 | t3 | t4 | t5 | t6 | t7) == 0 {
+        0
+    } else {
+        swar_movemask(t0)
+            | (swar_movemask(t1) << 8)
+            | (swar_movemask(t2) << 16)
+            | (swar_movemask(t3) << 24)
+            | (swar_movemask(t4) << 32)
+            | (swar_movemask(t5) << 40)
+            | (swar_movemask(t6) << 48)
+            | (swar_movemask(t7) << 56)
+    };
+
+    let esc = if (e0 | e1 | e2 | e3 | e4 | e5 | e6 | e7) == 0 {
+        0
+    } else {
+        swar_movemask(e0)
+            | (swar_movemask(e1) << 8)
+            | (swar_movemask(e2) << 16)
+            | (swar_movemask(e3) << 24)
+            | (swar_movemask(e4) << 32)
+            | (swar_movemask(e5) << 40)
+            | (swar_movemask(e6) << 48)
+            | (swar_movemask(e7) << 56)
+    };
+
     ChunkMasks { sep, term, esc }
+}
+
+/// Pure-safe 64-byte SWAR plain-chunk skipper for large OBX/base64 payloads.
+#[cfg(feature = "pure-safe")]
+#[inline(never)]
+fn skip_plain_chunks_safe(
+    input: &[u8],
+    mut base: usize,
+    field_sep: u8,
+    escape_char: u8,
+) -> usize {
+    let s_sep = u64::from_le_bytes([field_sep; 8]);
+    let s_cr = u64::from_le_bytes([b'\r'; 8]);
+    let s_lf = u64::from_le_bytes([b'\n'; 8]);
+    let s_esc = u64::from_le_bytes([escape_char; 8]);
+
+    for chunk in input[base..].as_chunks::<64>().0 {
+        let mut any = 0u64;
+        for wbytes in chunk.as_chunks::<8>().0 {
+            let w = u64::from_le_bytes(*wbytes);
+            any |= swar_eq(w, s_sep) | swar_eq(w, s_cr) | swar_eq(w, s_lf) | swar_eq(w, s_esc);
+        }
+        if any != 0 {
+            break;
+        }
+        base += 64;
+    }
+    base
 }
 
 /// Safe slice-based 64-byte structural scanner (dispatches to SIMD unless `pure-safe` is enabled).
@@ -709,8 +823,7 @@ pub(crate) fn skip_plain_chunks_slice(
     }
     #[cfg(feature = "pure-safe")]
     {
-        let _ = (input, field_sep, escape_char);
-        base
+        skip_plain_chunks_safe(input, base, field_sep, escape_char)
     }
 }
 
@@ -1073,18 +1186,13 @@ pub(super) unsafe fn find_byte2_sse2(n1: u8, n2: u8, haystack: &[u8]) -> Option<
 ))]
 #[inline]
 fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
-    let splat = u64::from_ne_bytes([needle; 8]);
+    let splat = u64::from_le_bytes([needle; 8]);
     let mut i = 0usize;
     while i + 8 <= haystack.len() {
-        let word = u64::from_ne_bytes(haystack[i..i + 8].try_into().unwrap());
-        let x = word ^ splat;
-        let has_zero = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
-        if has_zero != 0 {
-            for j in 0..8 {
-                if haystack[i + j] == needle {
-                    return Some(i + j);
-                }
-            }
+        let word = u64::from_le_bytes(haystack[i..i + 8].try_into().unwrap());
+        let eq = swar_eq(word, splat);
+        if eq != 0 {
+            return Some(i + (eq.trailing_zeros() >> 3) as usize);
         }
         i += 8;
     }
@@ -1104,5 +1212,23 @@ fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
 ))]
 #[inline]
 fn find_byte2_scalar(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
-    haystack.iter().position(|&b| b == n1 || b == n2)
+    let s1 = u64::from_le_bytes([n1; 8]);
+    let s2 = u64::from_le_bytes([n2; 8]);
+    let mut i = 0usize;
+    while i + 8 <= haystack.len() {
+        let word = u64::from_le_bytes(haystack[i..i + 8].try_into().unwrap());
+        let eq = swar_eq(word, s1) | swar_eq(word, s2);
+        if eq != 0 {
+            return Some(i + (eq.trailing_zeros() >> 3) as usize);
+        }
+        i += 8;
+    }
+    while i < haystack.len() {
+        let b = haystack[i];
+        if b == n1 || b == n2 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }

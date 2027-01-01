@@ -1,6 +1,6 @@
 # Formal Verification Suite for `hl7hippo`
 
-`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **16 AWS Kani harnesses**, **17 flagship Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
+`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **16 AWS Kani harnesses**, **18 flagship Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
 
 For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md). For the HIPAA 45 CFR § 164.514(b)(2) Safe Harbor de-identification engine and its formal proofs, see [`docs/safe-harbor.md`](../docs/safe-harbor.md).
 
@@ -33,16 +33,17 @@ cargo kani -p hl7hippo-core
 
 ---
 
-## 2. Lean 4 — Unbounded Mathematical, Typed-HL7 & Safe Harbor Proofs (17 Flagship Theorems, Zero `sorry`)
+## 2. Lean 4 — Unbounded Mathematical, Typed-HL7 & Safe Harbor Proofs (18 Flagship Theorems, Zero `sorry`)
 Location: [`formal/lean/`](lean/)
 
 Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero `sorry`):
-- [`Hl7Hippo/SimdBitmask.lean`](lean/Hl7Hippo/SimdBitmask.lean) (5 `bv_decide` theorems):
+- [`Hl7Hippo/SimdBitmask.lean`](lean/Hl7Hippo/SimdBitmask.lean) (6 `bv_decide` theorems):
   1. `neon_movemask_byte_exact`: Exactness of the 3-stage ARM64 NEON `vpaddq_u8` movemask reduction.
   2. `nibble_lut_exact`: Zero false positives & zero false negatives of the 4-bit `vqtbl1q_u8`/`vpshufb` nibble LUT across all $2^{40}$ byte quintuples.
   3. `field_span_packing_exact`: Bijectivity of 32-bit `FieldSpan` flag packing.
   4. `escape_span_mask_exact`: Exactness of the 64-bit `((1 << bit) - 1) & (!0 << cursor)` escape range mask.
   5. `ascii_delim_never_splits_utf8`: Every printable ASCII delimiter byte (`0x21#8 ≤ b ∧ b ≤ 0x7E#8`) has bit 7 cleared (`(b &&& 0x80#8) = 0#8`), proving strict disjointness from all UTF-8 multi-byte lead (`≥ 0xC0`) and continuation (`0x80..0xBF`) bytes.
+  6. `swar_movemask_exact`: Exactness of the 2-instruction `((eq >> 7) * 0x0102040810204080) >> 56` 64-bit SWAR movemask used by `--features pure-safe` (`#![forbid(unsafe_code)]`) with zero carry-bleed.
 - [`Hl7Hippo/TapeSoundness.lean`](lean/Hl7Hippo/TapeSoundness.lean) (2 theorems):
   6. `indexTape_sound`: Unbounded inductive proof (for all $N \in \mathbb{N}$) of termination, totality, and strict slice/field bounds.
   7. `v27_truncation_msh2_preserves_field_count`: HL7 v2.7+ 5-character `MSH-2` (`^~\&#`) preserves exact field indexing without shifting `MSH-3..MSH-12` by +1.

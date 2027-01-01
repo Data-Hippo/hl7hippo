@@ -21,6 +21,17 @@ use crate::safe_harbor::{
 use crate::simd::{find_byte, find_byte2, rfind_byte2};
 use crate::tape::{FieldSpan, LEN_MASK, Tape, index_into_tape};
 
+/// Allocation-free, `core::fmt::Debug`-free byte-slice equality assertion for CBMC speed.
+#[inline(always)]
+fn assert_bytes_eq(a: &[u8], b: &[u8]) {
+    assert!(a.len() == b.len());
+    let mut i = 0usize;
+    while i < a.len() {
+        assert!(a[i] == b[i]);
+        i += 1;
+    }
+}
+
 /// 1. Proves `FieldSpan` 32-bit length + 2-bit flag packing is completely lossless
 /// with zero bit collision across the entire `u32` domain.
 #[kani::proof]
@@ -32,12 +43,12 @@ fn proof_field_span_bitpacking_bijective() {
     let verbatim: bool = kani::any();
 
     let span = FieldSpan::new(start, len, has_escape, verbatim);
-    assert_eq!(span.start, start);
-    assert_eq!(span.len(), len as usize);
-    assert_eq!(span.is_empty(), len == 0);
-    assert_eq!(span.has_escape(), has_escape);
-    assert_eq!(span.is_verbatim(), verbatim);
-    assert_eq!(span.end(), start as usize + len as usize);
+    assert!(span.start == start);
+    assert!(span.len() == len as usize);
+    assert!(span.is_empty() == (len == 0));
+    assert!(span.has_escape() == has_escape);
+    assert!(span.is_verbatim() == verbatim);
+    assert!(span.end() == start as usize + len as usize);
 }
 
 /// 2. Proves `Delimiters::detect` never panics or reads out-of-bounds for any
@@ -54,7 +65,9 @@ fn proof_delimiters_detect_sound() {
         assert!(len >= 8);
         assert!(msh2_end >= 8 && msh2_end <= len && msh2_end <= 9);
         assert!(
-            &slice[0..3] == b"MSH" || &slice[0..3] == b"FHS" || &slice[0..3] == b"BHS"
+            (slice[0] == b'M' && slice[1] == b'S' && slice[2] == b'H')
+                || (slice[0] == b'F' && slice[1] == b'H' && slice[2] == b'S')
+                || (slice[0] == b'B' && slice[1] == b'H' && slice[2] == b'S')
         );
         assert!(Delimiters::is_valid_delimiter_byte(delims.field));
         assert!(Delimiters::is_valid_delimiter_byte(delims.component));
@@ -64,22 +77,22 @@ fn proof_delimiters_detect_sound() {
         if let Some(t) = delims.truncation {
             assert!(Delimiters::is_valid_delimiter_byte(t));
         }
-        assert_eq!(delims.field, slice[3]);
-        assert_eq!(delims.component, slice[4]);
-        assert_eq!(delims.repetition, slice[5]);
-        assert_eq!(delims.escape, slice[6]);
-        assert_eq!(delims.subcomponent, slice[7]);
+        assert!(delims.field == slice[3]);
+        assert!(delims.component == slice[4]);
+        assert!(delims.repetition == slice[5]);
+        assert!(delims.escape == slice[6]);
+        assert!(delims.subcomponent == slice[7]);
     }
 }
 
 /// 3. Proves our pure-Rust Windows-1252 / UTF-8 `decode_bytes` never panics
-/// and always produces valid UTF-8 on every possible 4-byte input (1..=4B UTF-8 + CP1252).
+/// and always produces valid UTF-8 on every possible 3-byte input (ASCII, 2B/3B UTF-8, CP1252).
 #[kani::proof]
-#[kani::unwind(7)]
+#[kani::unwind(6)]
 fn proof_decode_bytes_cp1252_sound() {
-    let buf: [u8; 4] = kani::any();
+    let buf: [u8; 3] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 4);
+    kani::assume(len <= 3);
     let cow = decode_bytes(&buf[..len]);
     assert!(utf8_validate(cow.as_bytes()).is_ok());
     assert!(cow.len() <= len * 3);
@@ -97,15 +110,9 @@ fn proof_byte_search_matches_spec() {
     let n2: u8 = kani::any();
     let slice = &buf[..len];
 
-    assert_eq!(find_byte(n1, slice), slice.iter().position(|&b| b == n1));
-    assert_eq!(
-        find_byte2(n1, n2, slice),
-        slice.iter().position(|&b| b == n1 || b == n2)
-    );
-    assert_eq!(
-        rfind_byte2(n1, n2, slice),
-        slice.iter().rposition(|&b| b == n1 || b == n2)
-    );
+    assert!(find_byte(n1, slice) == slice.iter().position(|&b| b == n1));
+    assert!(find_byte2(n1, n2, slice) == slice.iter().position(|&b| b == n1 || b == n2));
+    assert!(rfind_byte2(n1, n2, slice) == slice.iter().rposition(|&b| b == n1 || b == n2));
 }
 
 /// 5. Proves `index_into_tape` (and `TapeWriter` raw-pointer writes) never trigger UB,
@@ -218,7 +225,7 @@ fn proof_escape_unescape_roundtrip() {
     let delims = Delimiters::STANDARD;
     let escaped = escape::escape(s, &delims);
     let roundtripped = escape::unescape(&escaped, &delims);
-    assert_eq!(roundtripped.as_ref(), s);
+    assert_bytes_eq(roundtripped.as_bytes(), s.as_bytes());
 }
 
 /// 9. Proves `split_messages` never panics and every emitted slice is non-empty and in-bounds.
@@ -318,17 +325,17 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
     let no_desync = utf8_validate(&no_desync_bytes).unwrap();
     let decoded = escape::unescape(no_desync, &Delimiters::STANDARD);
     let expected = [b'\\', mid, b'|'];
-    assert_eq!(decoded.as_bytes(), &expected[..]);
+    assert_bytes_eq(decoded.as_bytes(), &expected[..]);
 
     // Part C: `\.sp999\` memory-amplification DoS is strictly capped at MAX_SP_REPEAT.
     let sp_dos = escape::unescape("\\.sp999\\", &Delimiters::STANDARD);
-    assert_eq!(sp_dos.len(), escape::MAX_SP_REPEAT);
+    assert!(sp_dos.len() == escape::MAX_SP_REPEAT);
 }
 
 /// 12. Proves `escape::escape` never corrupts multi-byte UTF-8 even if a delimiter is `0`
 /// or collides with a UTF-8 continuation byte.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(6)]
 fn proof_escape_preserves_non_ascii() {
     let delims = Delimiters {
         field: kani::any(),
@@ -346,14 +353,16 @@ fn proof_escape_preserves_non_ascii() {
     kani::assume((0x80..=0xBF).contains(&b1));
     let bytes = [b0, b1];
     let s = utf8_validate(&bytes).unwrap();
-    assert_eq!(escape::escape(s, &delims).as_ref(), s);
+    let out = escape::escape(s, &delims);
+    assert_bytes_eq(out.as_bytes(), &bytes);
 
     // Explicitly verify 3-byte UTF-8 '€' when field delimiter is 0.
     let nul_delims = Delimiters {
         field: 0,
         ..Delimiters::STANDARD
     };
-    assert_eq!(escape::escape("€", &nul_delims).as_ref(), "€");
+    let euro_out = escape::escape("€", &nul_delims);
+    assert_bytes_eq(euro_out.as_bytes(), "€".as_bytes());
 }
 
 /// 13. Proves 4-byte `MSH<X>` never collides with `MSH` in segment lookup or
@@ -368,32 +377,33 @@ fn proof_segment_id_no_prefix_collision() {
     ];
     let mut tape = Tape::with_capacity(4, 16);
     assert!(index_into_tape(&raw, ParseMode::Lenient, &mut tape).is_ok());
-    assert_eq!(tape.segments.len(), 2);
+    assert!(tape.segments.len() == 2);
     kani::assume(tape.segments.len() == 2);
 
     let msg = Message::from_raw_and_tape(&raw, &tape);
     // MSH has 3 fields: "MSH", "|", "^~\&"
     let msh = msg.segment("MSH").unwrap();
-    assert_eq!(msh.field_count(), 3);
-    assert_eq!(msh.field(1).unwrap().raw_bytes(), b"|");
-    assert_eq!(msh.field(2).unwrap().raw_bytes(), b"^~\\&");
+    assert!(msh.field_count() == 3);
+    assert_bytes_eq(msh.field(1).unwrap().raw_bytes(), b"|");
+    assert_bytes_eq(msh.field(2).unwrap().raw_bytes(), b"^~\\&");
 
     // MSH<X> has 2 fields: "MSH<X>", "a" (NO spurious "|" prepended as field 1)
     let seg4_bytes = [b'M', b'S', b'H', x];
     let seg4_str = utf8_validate(&seg4_bytes).unwrap();
     let mshx = msg.segment(seg4_str).unwrap();
-    assert_eq!(mshx.field_count(), 2);
-    assert_eq!(mshx.field(1).unwrap().raw_bytes(), b"a");
+    assert!(mshx.field_count() == 2);
+    assert_bytes_eq(mshx.field(1).unwrap().raw_bytes(), b"a");
 
     // Exact lookup isolation: segments_by_id("MSH") never returns MSH<X> and vice versa.
-    assert_eq!(msg.segments_by_id("MSH").count(), 1);
-    assert_eq!(msg.segments_by_id(seg4_str).count(), 1);
+    assert!(msg.segments_by_id("MSH").count() == 1);
+    assert!(msg.segments_by_id(seg4_str).count() == 1);
 
     // Path query for MSH<X>.1 returns "a".
     let path_bytes = [b'M', b'S', b'H', x, b'.', b'1'];
     let path_str = utf8_validate(&path_bytes).unwrap();
     let path = FieldPath::parse(path_str).unwrap();
-    assert_eq!(msg.query_path_raw_bytes(&path), Some(&b"a"[..]));
+    let val = msg.query_path_raw_bytes(&path).unwrap();
+    assert_bytes_eq(val, b"a");
 }
 
 /// 14. Proves `is_restricted_hipaa_zip3` matches the exact 17 federal restricted

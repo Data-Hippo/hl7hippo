@@ -142,4 +142,34 @@ theorem ascii_delim_never_splits_utf8 (b : BitVec 8)
     (b &&& 0x80#8) = 0#8 ∧ ¬(0x80#8 ≤ b ∧ b ≤ 0xBF#8) ∧ ¬(0xC0#8 ≤ b) := by
   bv_decide
 
+/-- Exact 64-bit SWAR byte-equality bitmask (MSB of each matching byte is 1). -/
+def swarByteEq (word splat : BitVec 64) : BitVec 64 :=
+  let x := word ^^^ splat
+  (x - 0x0101010101010101#64) &&& (~~~x) &&& 0x8080808080808080#64
+
+/-- Exact 64-bit SWAR magic-multiply movemask used by `--features pure-safe`. -/
+def swarMovemask (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) : BitVec 8 :=
+  let eq : BitVec 64 :=
+    (if b0 then 0x0000000000000080#64 else 0#64) |||
+    (if b1 then 0x0000000000008000#64 else 0#64) |||
+    (if b2 then 0x0000000000800000#64 else 0#64) |||
+    (if b3 then 0x0000000080000000#64 else 0#64) |||
+    (if b4 then 0x0000008000000000#64 else 0#64) |||
+    (if b5 then 0x0000800000000000#64 else 0#64) |||
+    (if b6 then 0x0080000000000000#64 else 0#64) |||
+    (if b7 then 0x8000000000000000#64 else 0#64)
+  (((eq >>> 7) * 0x0102040810204080#64) >>> 56).truncate 8
+
+/--
+**Theorem 10 (64-Bit Pure-Safe SWAR Movemask Exactness)**:
+For every 8-byte lane in `hl7hippo-core`'s `--features pure-safe` (`#![forbid(unsafe_code)]`)
+64-bit SWAR scanner, the 2-instruction `((eq >> 7) * 0x0102040810204080) >> 56` reduction
+produces the exact bitmask with zero carry-bleed.
+-/
+theorem swar_movemask_exact (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) :
+    swarMovemask b0 b1 b2 b3 b4 b5 b6 b7 =
+    specBitmaskByte b0 b1 b2 b3 b4 b5 b6 b7 := by
+  simp only [swarMovemask, specBitmaskByte]
+  bv_decide
+
 end Hl7Hippo.Simd

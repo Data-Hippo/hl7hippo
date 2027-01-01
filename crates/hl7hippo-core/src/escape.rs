@@ -159,8 +159,11 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
 #[inline]
 pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
     let bytes = raw.as_bytes();
-    let needs = bytes.iter().any(|&b| {
-        b < 0x80
+    let mut needs = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80
             && (b == delims.field
                 || b == delims.component
                 || b == delims.repetition
@@ -169,13 +172,23 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
                 || b == b'\r'
                 || b == b'\n'
                 || delims.truncation == Some(b))
-    });
+        {
+            needs = true;
+            break;
+        }
+        i += 1;
+    }
     if !needs {
         return Cow::Borrowed(raw);
     }
 
     let esc = delims.escape as char;
-    let mut out = String::with_capacity(raw.len() + 16);
+    let cap = if cfg!(kani) {
+        raw.len() * 5 + 8
+    } else {
+        raw.len() + 16
+    };
+    let mut out = String::with_capacity(cap);
     for ch in raw.chars() {
         if !ch.is_ascii() {
             out.push(ch);
