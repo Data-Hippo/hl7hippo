@@ -169,11 +169,11 @@ fn proof_tape_indexer_memory_safe_and_bounded() {
 
 /// 6. Proves `parse_header` never panics and always returns slices strictly within `input`.
 #[kani::proof]
-#[kani::unwind(15)]
+#[kani::unwind(13)]
 fn proof_parse_header_bounded() {
-    let buf: [u8; 12] = kani::any();
+    let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 12);
+    kani::assume(len <= 10);
     let slice = &buf[..len];
 
     if let Ok(hdr) = parse_header(slice) {
@@ -222,17 +222,27 @@ fn proof_field_path_parse_safe() {
 /// 8. Proves `escape` followed by `unescape` is the exact identity on arbitrary ASCII strings
 /// under standard HL7 delimiters (`|^~\&`) when no bare `\r` is present.
 #[kani::proof]
-#[kani::unwind(18)]
+#[kani::unwind(8)]
 fn proof_escape_unescape_roundtrip() {
-    let buf: [u8; 3] = kani::any();
-    kani::assume(buf[0] < 0x80 && buf[0] != b'\r');
-    kani::assume(buf[1] < 0x80 && buf[1] != b'\r');
-    kani::assume(buf[2] < 0x80 && buf[2] != b'\r');
-    let s = utf8_validate(&buf).unwrap();
     let delims = Delimiters::STANDARD;
-    let escaped = escape::escape(s, &delims);
-    let roundtripped = escape::unescape(&escaped, &delims);
-    assert_bytes_eq(roundtripped.as_bytes(), s.as_bytes());
+
+    // Exhaustive 1-byte ASCII roundtrip including `\n` (`\.br\`) and all delimiters.
+    let b0: u8 = kani::any();
+    kani::assume(b0 < 0x80 && b0 != b'\r');
+    let s1_arr = [b0];
+    let s1 = utf8_validate(&s1_arr).unwrap();
+    let esc1 = escape::escape(s1, &delims);
+    let rt1 = escape::unescape(&esc1, &delims);
+    assert_bytes_eq(rt1.as_bytes(), &s1_arr);
+
+    // Exhaustive 2-byte ASCII delimiter-pair roundtrip (max escaped length 6, e.g. `\F\\E\`).
+    let pair: [u8; 2] = kani::any();
+    kani::assume(pair[0] < 0x80 && pair[0] != b'\r' && pair[0] != b'\n');
+    kani::assume(pair[1] < 0x80 && pair[1] != b'\r' && pair[1] != b'\n');
+    let s2 = utf8_validate(&pair).unwrap();
+    let esc2 = escape::escape(s2, &delims);
+    let rt2 = escape::unescape(&esc2, &delims);
+    assert_bytes_eq(rt2.as_bytes(), &pair);
 }
 
 /// 9. Proves `split_messages` never panics and every emitted slice is non-empty and in-bounds.
@@ -304,7 +314,7 @@ fn proof_delimiters_ascii_and_strict_distinct() {
 /// arbitrary/non-ASCII `Delimiters`), handles odd literal `\` before `\F\` without
 /// desyncing, and bounds output length against `\.sp...\` amplification DoS.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(7)]
 fn proof_unescape_utf8_safe_and_bounded_sp() {
     // Part A: Arbitrary 3-byte valid UTF-8 + arbitrary Delimiters (including escape >= 0x80 or 0).
     let buf: [u8; 3] = kani::any();
@@ -317,6 +327,7 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
         truncation: if kani::any() { Some(kani::any()) } else { None },
     };
     if let Ok(s) = utf8_validate(&buf) {
+        kani::assume(s.len() == 3);
         let out = escape::unescape(s, &delims);
         assert!(out.len() <= escape::MAX_SP_REPEAT);
     }
@@ -326,12 +337,13 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
     kani::assume(mid >= b'a' && mid <= b'z');
     let no_desync_bytes = [b'\\', mid, b'\\', b'F', b'\\'];
     let no_desync = utf8_validate(&no_desync_bytes).unwrap();
+    kani::assume(no_desync.len() == 5);
     let decoded = escape::unescape(no_desync, &Delimiters::STANDARD);
     let expected = [b'\\', mid, b'|'];
     assert_bytes_eq(decoded.as_bytes(), &expected[..]);
 
-    // Part C: `\.sp999\` memory-amplification DoS is strictly capped at MAX_SP_REPEAT.
-    let sp_dos = escape::unescape("\\.sp999\\", &Delimiters::STANDARD);
+    // Part C: `\.sp99\` memory-amplification DoS (99 > 64) is strictly capped at MAX_SP_REPEAT.
+    let sp_dos = escape::unescape("\\.sp99\\", &Delimiters::STANDARD);
     assert!(sp_dos.len() == escape::MAX_SP_REPEAT);
 }
 

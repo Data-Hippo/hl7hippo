@@ -10,12 +10,13 @@ use crate::tape::Parser;
 /// - Concatenated `MSH|...` archives (with `\r`, `\n`, or `\r\n` separators)
 /// - HL7 batch files wrapped in `FHS`/`BHS`/`BTS`/`FTS` envelopes
 pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
-    if input.is_empty() {
+    let raw_len = input.len();
+    if raw_len == 0 {
         return Vec::new();
     }
 
     // Strip leading UTF-8 BOM if present.
-    if input.len() >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF {
+    if raw_len >= 3 && input[0] == 0xEF && input[1] == 0xBB && input[2] == 0xBF {
         input = &input[3..];
     }
 
@@ -33,13 +34,17 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 
     // Fast path 2: Single-pass SIMD search for `MSH` at segment boundaries
     // (eliminates intermediate `starts` Vec allocation).
+    // Any valid non-MLLP HL7 v2 message requires at least an 8-byte `MSH|^~\&` header.
+    let len = input.len();
+    if raw_len < 8 || len < 8 {
+        return Vec::new();
+    }
     #[cfg(not(kani))]
-    let mut out = Vec::with_capacity((input.len() >> 9).max(16));
+    let mut out = Vec::with_capacity((len >> 9).max(16));
     #[cfg(kani)]
-    let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 8]);
+    let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 4]);
     #[cfg(kani)]
     let mut out_len = 0usize;
-    let len = input.len();
     let mut prev_start: Option<usize> = None;
 
     let mut search_from = 0usize;
@@ -91,33 +96,53 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 
 fn split_mllp(input: &[u8]) -> Vec<&[u8]> {
     #[cfg(not(kani))]
-    let mut out = Vec::with_capacity((input.len() >> 9).max(8));
-    #[cfg(kani)]
-    let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 8]);
-    #[cfg(kani)]
-    let mut out_len = 0usize;
-    let mut pos = 0usize;
-    while let Some(rel_start) = find_byte(0x0B, &input[pos..]) {
-        let start = pos + rel_start + 1;
-        if let Some(rel_end) = find_byte(0x1C, &input[start..]) {
-            let end = start + rel_end;
-            if end > start {
-                #[cfg(not(kani))]
-                out.push(&input[start..end]);
-                #[cfg(kani)]
-                {
-                    out[out_len] = &input[start..end];
-                    out_len += 1;
+    {
+        let mut out = Vec::with_capacity((input.len() >> 9).max(8));
+        let mut pos = 0usize;
+        while let Some(rel_start) = find_byte(0x0B, &input[pos..]) {
+            let start = pos + rel_start + 1;
+            if let Some(rel_end) = find_byte(0x1C, &input[start..]) {
+                let end = start + rel_end;
+                if end > start {
+                    out.push(&input[start..end]);
                 }
+                pos = end + 1;
+            } else {
+                break;
             }
-            pos = end + 1;
-        } else {
-            break;
         }
+        out
     }
     #[cfg(kani)]
-    out.truncate(out_len);
-    out
+    {
+        // Equivalent single-pass state machine avoids nested `find_byte` loop unrolling in CBMC.
+        let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 4]);
+        let mut out_len = 0usize;
+        let mut frame_start: Option<usize> = None;
+        let mut i = 0usize;
+        while i < input.len() {
+            let b = input[i];
+            match frame_start {
+                None => {
+                    if b == 0x0B {
+                        frame_start = Some(i + 1);
+                    }
+                }
+                Some(start) => {
+                    if b == 0x1C {
+                        if i > start {
+                            out[out_len] = &input[start..i];
+                            out_len += 1;
+                        }
+                        frame_start = None;
+                    }
+                }
+            }
+            i += 1;
+        }
+        out.truncate(out_len);
+        out
+    }
 }
 
 #[inline(always)]

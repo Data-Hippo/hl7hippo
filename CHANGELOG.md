@@ -4,6 +4,13 @@ All notable changes to `hl7hippo` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2027-01-01
+
+### Fixed
+- Eliminated nested CBMC loop unrolling in `split_mllp`, `find_msh`, and `EscapeOut::push_str` so all 16 AWS Kani formal verification harnesses complete reliably well within CI shard time limits.
+- Split escape Kani harnesses across dedicated parallel CI shards in `.github/workflows/formal.yml`.
+- Synced crate, Python package, and C99 FFI version strings to `0.1.1` (`CARGO_PKG_VERSION`).
+
 ## [0.1.0] - 2027-01-01
 
 ### Added

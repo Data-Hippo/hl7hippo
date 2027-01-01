@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -21,10 +21,10 @@ keywords = ["hl7", "fhir", "healthcare", "simd", "arrow"]
 categories = ["parsing", "science", "encoding"]
 
 [workspace.dependencies]
-hl7hippo-core = { path = "crates/hl7hippo-core", version = "0.1.0", default-features = false }
-hl7hippo-mllp = { path = "crates/hl7hippo-mllp", version = "0.1.0", default-features = false }
-hl7hippo-fhir = { path = "crates/hl7hippo-fhir", version = "0.1.0" }
-hl7hippo-arrow = { path = "crates/hl7hippo-arrow", version = "0.1.0" }
+hl7hippo-core = { path = "crates/hl7hippo-core", version = "0.1.1", default-features = false }
+hl7hippo-mllp = { path = "crates/hl7hippo-mllp", version = "0.1.1", default-features = false }
+hl7hippo-fhir = { path = "crates/hl7hippo-fhir", version = "0.1.1" }
+hl7hippo-arrow = { path = "crates/hl7hippo-arrow", version = "0.1.1" }
 
 memmap2 = "0.9"
 rayon = "1.10"

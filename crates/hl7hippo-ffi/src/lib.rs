@@ -1502,7 +1502,7 @@ pub extern "C" fn hl7_simd_backend() -> *const c_char {
 
 #[no_mangle]
 pub extern "C" fn hl7_version() -> *const c_char {
-    c"0.1.0".as_ptr()
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
 }
 
 #[no_mangle]
@@ -1873,7 +1873,10 @@ mod tests {
 
             let backend = CStr::from_ptr(hl7_simd_backend()).to_str().unwrap();
             assert_eq!(backend, simd_backend_name());
-            assert_eq!(CStr::from_ptr(hl7_version()).to_str().unwrap(), "0.1.0");
+            assert_eq!(
+                CStr::from_ptr(hl7_version()).to_str().unwrap(),
+                env!("CARGO_PKG_VERSION")
+            );
         }
     }
 

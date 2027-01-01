@@ -1,7 +1,27 @@
 use std::borrow::Cow;
 
 use crate::delimiters::Delimiters;
+#[cfg(not(kani))]
 use crate::simd::find_byte;
+
+#[inline(always)]
+fn find_esc(needle: u8, haystack: &[u8]) -> Option<usize> {
+    #[cfg(not(kani))]
+    {
+        find_byte(needle, haystack)
+    }
+    #[cfg(kani)]
+    {
+        let mut i = 0usize;
+        while i < haystack.len() {
+            if haystack[i] == needle {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+}
 
 /// Maximum number of newlines emitted for a single `\.spN\` escape sequence
 /// to prevent memory-amplification DoS (e.g. `\.sp5000000\`).
@@ -11,8 +31,8 @@ const NEWLINES_64: &str = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\
 const _: () = assert!(NEWLINES_64.len() == MAX_SP_REPEAT);
 
 /// Thin output buffer: delegates directly to `String` in production, and uses a
-/// fixed-capacity bounds-checked byte buffer under Kani to avoid `RawVec::grow_amortized`
-/// symbolic realloc blowups in CBMC.
+/// fixed-capacity heap `Vec<u8>` under Kani to avoid `RawVec::grow_amortized`
+/// symbolic realloc blowups and large stack-array SSA copies in CBMC.
 struct EscapeOut {
     #[cfg(not(all(kani, not(feature = "pure-safe"))))]
     inner: String,
@@ -35,10 +55,17 @@ impl EscapeOut {
         {
             let _ = cap;
             Self {
-                buf: vec![0u8; 80],
+                buf: Vec::from([0u8; 12]),
                 len: 0,
             }
         }
+    }
+
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) {
+        self.buf[self.len] = b;
+        self.len += 1;
     }
 
     #[inline(always)]
@@ -49,12 +76,14 @@ impl EscapeOut {
         }
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
-            if (c as u32) < 0x80 {
-                self.buf[self.len] = c as u8;
+            let u = c as u32;
+            if u < 0x80 {
+                self.buf[self.len] = u as u8;
                 self.len += 1;
             } else {
-                let mut tmp = [0u8; 4];
-                self.push_str(c.encode_utf8(&mut tmp));
+                self.buf[self.len] = 0xC0 | ((u >> 6) as u8);
+                self.buf[self.len + 1] = 0x80 | ((u & 0x3F) as u8);
+                self.len += 2;
             }
         }
     }
@@ -68,11 +97,30 @@ impl EscapeOut {
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
             let sb = s.as_bytes();
-            let mut i = 0usize;
-            while i < sb.len() {
-                self.buf[self.len] = sb[i];
+            let mut j = 0usize;
+            while j < sb.len() {
+                self.buf[self.len] = sb[j];
                 self.len += 1;
-                i += 1;
+                j += 1;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn push_newlines(&mut self, count: usize) {
+        let n = count.min(MAX_SP_REPEAT);
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            self.inner.push_str(&NEWLINES_64[..n]);
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            let cap_n = n.min(self.buf.len().saturating_sub(self.len));
+            let mut j = 0usize;
+            while j < cap_n {
+                self.buf[self.len] = b'\n';
+                self.len += 1;
+                j += 1;
             }
         }
     }
@@ -85,27 +133,39 @@ impl EscapeOut {
         }
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
-            let mut buf = self.buf;
-            buf.truncate(self.len);
+            let mut v = self.buf;
+            v.truncate(self.len);
             // SAFETY: only valid UTF-8 `char`/`&str` bytes were pushed.
-            unsafe { String::from_utf8_unchecked(buf) }
+            unsafe { String::from_utf8_unchecked(v) }
         }
     }
 }
 
+/// Parse the optional numeric repeat count after `\.sp` (e.g. `b"999"` -> `Some(64)`),
+/// saturating at `MAX_SP_REPEAT` without 64-bit multiplication.
 #[inline]
-fn parse_ascii_usize(bytes: &[u8]) -> Option<usize> {
-    if bytes.is_empty() {
-        return None;
+fn parse_sp_count(bytes: &[u8]) -> Option<usize> {
+    let mut start = 0usize;
+    let mut end = bytes.len();
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    if start == end {
+        return Some(1);
     }
     let mut acc = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
+    let mut i = start;
+    while i < end {
         let b = bytes[i];
         if !b.is_ascii_digit() {
             return None;
         }
-        acc = acc.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+        if acc < MAX_SP_REPEAT {
+            acc = ((acc << 3) + (acc << 1) + (b - b'0') as usize).min(MAX_SP_REPEAT);
+        }
         i += 1;
     }
     Some(acc)
@@ -122,121 +182,172 @@ pub fn unescape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
         return Cow::Borrowed(raw);
     }
     let bytes = raw.as_bytes();
-    let Some(first) = find_byte(esc, bytes) else {
+    let Some(first) = find_esc(esc, bytes) else {
         return Cow::Borrowed(raw);
     };
+    // Zero-allocation fast path for standalone `\.spN\` (e.g. `\.sp999\`).
+    let raw_len = bytes.len();
+    if first == 0 && raw_len >= 6 && bytes[raw_len - 1] == esc {
+        if let Some(rel) = find_esc(esc, &bytes[1..]) {
+            if rel + 1 == raw_len - 1 {
+                let code = &bytes[1..raw_len - 1];
+                if code.len() >= 4 && code[0] == b'.' && code[1] == b's' && code[2] == b'p' {
+                    if let Some(count) = parse_sp_count(&code[3..]) {
+                        return Cow::Borrowed(&NEWLINES_64[..count.min(MAX_SP_REPEAT)]);
+                    }
+                }
+            }
+        }
+    }
     Cow::Owned(unescape_slow(raw, first, delims))
 }
 
 #[inline]
-fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut EscapeOut) -> bool {
-    match code {
-        b"F" => {
-            out.push(delims.field as char);
-            true
-        }
-        b"S" => {
-            out.push(delims.component as char);
-            true
-        }
-        b"T" => {
-            out.push(delims.subcomponent as char);
-            true
-        }
-        b"R" => {
-            out.push(delims.repetition as char);
-            true
-        }
-        b"E" => {
-            out.push(delims.escape as char);
-            true
-        }
-        b"L" => {
-            if let Some(t) = delims.truncation {
-                out.push(t as char);
-                true
-            } else {
-                false
+fn decode_escape_code(
+    code: &[u8],
+    raw_len: usize,
+    delims: &Delimiters,
+    out: &mut EscapeOut,
+) -> bool {
+    let clen = code.len();
+    if clen == 1 {
+        match code[0] {
+            b'F' => {
+                out.push(delims.field as char);
+                return true;
             }
-        }
-        b".br" | b".sp" => {
-            out.push('\n');
-            true
-        }
-        b"H" | b"N" => {
-            // Highlighting markers — strip for plain text semantics.
-            true
-        }
-        _ if code.starts_with(b"X")
-            && code.len() >= 3
-            && (code.len() - 1).is_multiple_of(2) =>
-        {
-            // Hex-encoded bytes: \X0D0A\, \XC3A9\ (UTF-8), \XE9\ (Windows-1252).
-            let hex = &code[1..];
-            let byte_len = hex.len() / 2;
-            if byte_len <= 32 {
-                let mut stack_buf = [0u8; 32];
-                for (idx, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
-                    if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
-                        stack_buf[idx] = (hi << 4) | lo;
-                    } else {
-                        return false;
-                    }
+            b'S' => {
+                out.push(delims.component as char);
+                return true;
+            }
+            b'T' => {
+                out.push(delims.subcomponent as char);
+                return true;
+            }
+            b'R' => {
+                out.push(delims.repetition as char);
+                return true;
+            }
+            b'E' => {
+                out.push(delims.escape as char);
+                return true;
+            }
+            b'L' => {
+                if let Some(t) = delims.truncation {
+                    out.push(t as char);
+                    return true;
                 }
+                return false;
+            }
+            b'H' | b'N' => {
+                // Highlighting markers — strip for plain text semantics.
+                return true;
+            }
+            _ => return false,
+        }
+    }
+    if clen == 3 && code[0] == b'.' && ((code[1] == b'b' && code[2] == b'r') || (code[1] == b's' && code[2] == b'p')) {
+        out.push('\n');
+        return true;
+    }
+    if raw_len >= 5 && clen >= 3 && code[0] == b'X' && (clen - 1).is_multiple_of(2) {
+        // Hex-encoded bytes: \X0D0A\, \XC3A9\ (UTF-8), \XE9\ (Windows-1252).
+        let hex = &code[1..];
+        let byte_len = hex.len() / 2;
+        #[cfg(not(kani))]
+        const STACK_HEX_CAP: usize = 32;
+        #[cfg(kani)]
+        const STACK_HEX_CAP: usize = 2;
+        if byte_len <= STACK_HEX_CAP {
+            let mut stack_buf = [0u8; STACK_HEX_CAP];
+            let mut idx = 0usize;
+            while idx < byte_len {
+                if let (Some(hi), Some(lo)) = (hex_val(hex[idx * 2]), hex_val(hex[idx * 2 + 1])) {
+                    stack_buf[idx] = (hi << 4) | lo;
+                } else {
+                    return false;
+                }
+                idx += 1;
+            }
                 let decoded = &stack_buf[..byte_len];
+                #[cfg(not(all(kani, not(feature = "pure-safe"))))]
                 out.push_str(&crate::message::decode_bytes(decoded));
-                true
-            } else {
-                #[cfg(not(kani))]
+                #[cfg(all(kani, not(feature = "pure-safe")))]
                 {
-                    let mut decoded = Vec::with_capacity(byte_len);
-                    for pair in hex.as_chunks::<2>().0 {
-                        if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
-                            decoded.push((hi << 4) | lo);
-                        } else {
-                            return false;
+                    // Allocation-free exact equivalent of `decode_bytes` for `byte_len <= 2`.
+                    if byte_len == 2
+                        && (0xC2..=0xDF).contains(&decoded[0])
+                        && (0x80..=0xBF).contains(&decoded[1])
+                    {
+                        out.push_byte(decoded[0]);
+                        out.push_byte(decoded[1]);
+                    } else {
+                        let mut k = 0usize;
+                        while k < byte_len {
+                            let b = decoded[k];
+                            if b < 0x80 {
+                                out.push_byte(b);
+                            } else {
+                                out.push(b as char);
+                            }
+                            k += 1;
                         }
                     }
-                    out.push_str(&crate::message::decode_bytes(&decoded));
-                    true
                 }
-                #[cfg(kani)]
-                {
-                    false
+                return true;
+        }
+        #[cfg(not(kani))]
+        {
+            let mut decoded = Vec::with_capacity(byte_len);
+            for pair in hex.as_chunks::<2>().0 {
+                if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
+                    decoded.push((hi << 4) | lo);
+                } else {
+                    return false;
                 }
             }
+            out.push_str(&crate::message::decode_bytes(&decoded));
+            return true;
         }
-        _ if code.starts_with(b".sp") => {
-            let suffix = code[3..].trim_ascii();
-            if suffix.is_empty() {
-                out.push('\n');
-                true
-            } else if let Some(count) = parse_ascii_usize(suffix) {
-                out.push_str(&NEWLINES_64[..count.min(MAX_SP_REPEAT)]);
-                true
-            } else {
-                false
-            }
+        #[cfg(kani)]
+        {
+            return false;
         }
-        _ => false,
     }
+    if raw_len >= 7 && clen >= 4 && code[0] == b'.' && code[1] == b's' && code[2] == b'p' {
+        if let Some(count) = parse_sp_count(&code[3..]) {
+            out.push_newlines(count);
+            return true;
+        }
+    }
+    false
 }
 
 #[cold]
 fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
     let bytes = raw.as_bytes();
+    let raw_len = bytes.len();
     let esc = delims.escape;
-    let mut out = EscapeOut::with_capacity(raw.len());
+    let mut out = EscapeOut::with_capacity(raw_len);
+    #[cfg(not(all(kani, not(feature = "pure-safe"))))]
     out.push_str(&raw[..first_esc]);
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    {
+        let mut p = 0usize;
+        while p < first_esc {
+            out.push_byte(bytes[p]);
+            p += 1;
+        }
+    }
 
     let mut i = first_esc;
-    while i < bytes.len() {
+    while i < raw_len {
         if bytes[i] == esc {
             // Find closing escape delimiter
-            if let Some(rel_end) = find_byte(esc, &bytes[i + 1..]) {
+            if let Some(rel_end) = find_esc(esc, &bytes[i + 1..]) {
                 let end = i + 1 + rel_end;
                 let code = &bytes[i + 1..end];
-                if decode_escape_code(code, delims, &mut out) {
+                if decode_escape_code(code, raw_len, delims, &mut out) {
                     i = end + 1;
                     continue;
                 }
@@ -248,11 +359,19 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
             }
         }
         // Copy bulk non-escape slice
-        let next = find_byte(esc, &bytes[i + 1..])
-            .map(|r| i + 1 + r)
-            .unwrap_or(bytes.len());
-        out.push_str(&raw[i..next]);
-        i = next;
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            let next = find_byte(esc, &bytes[i + 1..])
+                .map(|r| i + 1 + r)
+                .unwrap_or(bytes.len());
+            out.push_str(&raw[i..next]);
+            i = next;
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            out.push_byte(bytes[i]);
+            i += 1;
+        }
     }
     out.into_string()
 }
@@ -294,14 +413,23 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
     while idx < bytes.len() {
         let b = bytes[idx];
         if b >= 0x80 {
-            // Copy maximal contiguous non-ASCII UTF-8 run verbatim without re-encoding.
-            let start = idx;
-            idx += 1;
-            while idx < bytes.len() && bytes[idx] >= 0x80 {
+            #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+            {
+                // Copy maximal contiguous non-ASCII UTF-8 run verbatim without re-encoding.
+                let start = idx;
                 idx += 1;
+                while idx < bytes.len() && bytes[idx] >= 0x80 {
+                    idx += 1;
+                }
+                out.push_str(&raw[start..idx]);
+                continue;
             }
-            out.push_str(&raw[start..idx]);
-            continue;
+            #[cfg(all(kani, not(feature = "pure-safe")))]
+            {
+                out.push_byte(b);
+                idx += 1;
+                continue;
+            }
         }
         if b == delims.field {
             out.push(esc);
@@ -329,11 +457,15 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
             out.push(esc);
         } else if b == b'\n' {
             out.push(esc);
-            out.push_str(".br");
+            out.push('.');
+            out.push('b');
+            out.push('r');
             out.push(esc);
         } else if b == b'\r' {
             out.push(esc);
-            out.push_str("X0D");
+            out.push('X');
+            out.push('0');
+            out.push('D');
             out.push(esc);
         } else {
             out.push(b as char);

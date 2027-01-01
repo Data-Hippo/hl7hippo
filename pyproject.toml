@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hl7hippo"
-version = "0.1.0"
+version = "0.1.1"
 description = "SIMD-accelerated, zero-allocation HL7 v2 & FHIR R4/R5 engine with zero-copy Arrow/Polars/DuckDB/Parquet support."
 readme = "README.md"
 requires-python = ">=3.9"
