@@ -42,7 +42,7 @@ jobs:
   kani-rust-proofs:
     name: Kani (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -52,19 +52,23 @@ jobs:
               --harness proof_field_span_bitpacking_bijective
               --harness proof_delimiters_detect_sound
               --harness proof_delimiters_ascii_and_strict_distinct
-              --harness proof_decode_bytes_cp1252_sound
-          - group: Search, Path & Escape
+          - group: UTF-8 & Search
             harnesses: >-
+              --harness proof_decode_bytes_cp1252_sound
               --harness proof_byte_search_matches_spec
               --harness proof_field_path_parse_safe
+          - group: Escape & Non-Desync
+            harnesses: >-
               --harness proof_escape_unescape_roundtrip
               --harness proof_unescape_utf8_safe_and_bounded_sp
               --harness proof_escape_preserves_non_ascii
-          - group: Tape, Header & Batch
+          - group: Header & Batch
             harnesses: >-
-              --harness proof_tape_indexer_memory_safe_and_bounded
               --harness proof_parse_header_bounded
               --harness proof_split_messages_in_bounds
+          - group: Tape & Prefix Isolation
+            harnesses: >-
+              --harness proof_tape_indexer_memory_safe_and_bounded
               --harness proof_segment_id_no_prefix_collision
           - group: HIPAA Safe Harbor
             harnesses: >-

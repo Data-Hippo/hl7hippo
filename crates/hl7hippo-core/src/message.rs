@@ -86,7 +86,7 @@ const CP1252_80_9F: [char; 32] = [
 #[inline(never)]
 fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
     let cap = if cfg!(kani) {
-        bytes.len() * 3
+        16
     } else {
         bytes.len() + (bytes.len() >> 2)
     };

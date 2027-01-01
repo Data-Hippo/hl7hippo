@@ -33,7 +33,12 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 
     // Fast path 2: Single-pass SIMD search for `MSH` at segment boundaries
     // (eliminates intermediate `starts` Vec allocation).
-    let mut out = Vec::with_capacity((input.len() >> 9).max(16));
+    let cap = if cfg!(kani) {
+        8
+    } else {
+        (input.len() >> 9).max(16)
+    };
+    let mut out = Vec::with_capacity(cap);
     let len = input.len();
     let mut prev_start: Option<usize> = None;
 
@@ -70,7 +75,12 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
 }
 
 fn split_mllp(input: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::with_capacity((input.len() >> 9).max(8));
+    let cap = if cfg!(kani) {
+        8
+    } else {
+        (input.len() >> 9).max(8)
+    };
+    let mut out = Vec::with_capacity(cap);
     let mut pos = 0usize;
     while let Some(rel_start) = find_byte(0x0B, &input[pos..]) {
         let start = pos + rel_start + 1;

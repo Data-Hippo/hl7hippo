@@ -124,7 +124,8 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut String) -> boo
 fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
     let bytes = raw.as_bytes();
     let esc = delims.escape;
-    let mut out = String::with_capacity(raw.len());
+    let cap = if cfg!(kani) { 80 } else { raw.len() };
+    let mut out = String::with_capacity(cap);
     out.push_str(&raw[..first_esc]);
 
     let mut i = first_esc;
@@ -182,13 +183,64 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
         return Cow::Borrowed(raw);
     }
 
-    let esc = delims.escape as char;
-    let cap = if cfg!(kani) {
-        raw.len() * 5 + 8
-    } else {
-        raw.len() + 16
-    };
+    let cap = if cfg!(kani) { 24 } else { raw.len() + 16 };
     let mut out = String::with_capacity(cap);
+    if delims.escape < 0x80 {
+        let esc = delims.escape as char;
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            if b >= 0x80 {
+                // Copy maximal contiguous non-ASCII UTF-8 run verbatim without re-encoding.
+                let start = idx;
+                idx += 1;
+                while idx < bytes.len() && bytes[idx] >= 0x80 {
+                    idx += 1;
+                }
+                out.push_str(&raw[start..idx]);
+                continue;
+            }
+            if b == delims.field {
+                out.push(esc);
+                out.push('F');
+                out.push(esc);
+            } else if b == delims.component {
+                out.push(esc);
+                out.push('S');
+                out.push(esc);
+            } else if b == delims.repetition {
+                out.push(esc);
+                out.push('R');
+                out.push(esc);
+            } else if b == delims.escape {
+                out.push(esc);
+                out.push('E');
+                out.push(esc);
+            } else if b == delims.subcomponent {
+                out.push(esc);
+                out.push('T');
+                out.push(esc);
+            } else if delims.truncation == Some(b) {
+                out.push(esc);
+                out.push('L');
+                out.push(esc);
+            } else if b == b'\n' {
+                out.push(esc);
+                out.push_str(".br");
+                out.push(esc);
+            } else if b == b'\r' {
+                out.push(esc);
+                out.push_str("X0D");
+                out.push(esc);
+            } else {
+                out.push(b as char);
+            }
+            idx += 1;
+        }
+        return Cow::Owned(out);
+    }
+
+    let esc = delims.escape as char;
     for ch in raw.chars() {
         if !ch.is_ascii() {
             out.push(ch);
