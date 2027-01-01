@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible bug or regression in hl7hippo
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal command, payload, or configuration to reproduce the issue.
+      placeholder: |
+        1. Install hl7hippo
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or package version (e.g. v0.1.0).
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, architecture, and runtime version.
+      placeholder: "macOS 15 arm64 / Ubuntu 24.04 x86_64"
