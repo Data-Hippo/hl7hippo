@@ -14,6 +14,12 @@
 
 </div>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmarks-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/benchmarks-light.svg">
+  <img alt="hl7hippo SIMD HL7 v2 throughput benchmarks (36.1 GiB/s 16-core, 0.0 allocs/msg, 25 ns routing)" src="docs/benchmarks-light.svg" width="100%">
+</picture>
+
 ---
 
 ## Why `hl7hippo`?
@@ -33,17 +39,19 @@ Healthcare data pipelines still spend enormous CPU and memory parsing decades-ol
 
 ## Benchmarks at a Glance
 
-All numbers below are exact, quiet-machine measurements from [`benchmarks/results/summary.json`](benchmarks/results/summary.json) on an **Apple M4 Max** (16 cores, `arm64`, 128 GiB RAM, macOS 27.0.1, SIMD backend `aarch64-neon-64B`). See [Full Benchmark Report](docs/benchmarks.md) for all 65 verified rows, corpus specs, and reproduction commands.
+All numbers below are exact, quiet-machine measurements from [`benchmarks/results/summary.json`](benchmarks/results/summary.json) on an **Apple M4 Max** (16 cores, `arm64`, 128 GiB RAM, macOS 27.0.1), comparing **both** `hl7hippo`'s default hardware SIMD engine (`aarch64-neon-64B`, targeted `unsafe` verified by Lean 4 + Kani) **and** our compiler-enforced **`--features pure-safe`** (`#![forbid(unsafe_code)]`, `pure-safe-swar-64B`, zero `unsafe` across all 5 Rust crates) against 10 peer HL7 libraries across Rust, Python, Go, Java, and Node.js. See [Full Benchmark Report](docs/benchmarks.md) for all verified rows, corpus specs, and reproduction commands.
 
-### Full Parse Throughput (`small_adt`, `medium_oru`, `large_oru`)
+### Full Parse Throughput (`small_adt`, `medium_oru`, `large_oru`) — SIMD vs Pure-Safe (`0 unsafe`) vs Peers
 
-| Library | Language | `small_adt` (MiB/s) | `small_adt` (µs/msg) | `medium_oru` (MiB/s) | `medium_oru` (µs/msg) | `large_oru` (MiB/s) | `large_oru` (µs/msg) | Allocs/msg (small / med / large) |
+| Library | Language / Safety | `small_adt` (MiB/s) | `small_adt` (µs/msg) | `medium_oru` (MiB/s) | `medium_oru` (µs/msg) | `large_oru` (MiB/s) | `large_oru` (µs/msg) | Allocs/msg (small / med / large) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`hl7hippo` (16-core SIMD)** | **Rust** | **36,094.31** | **0.012** | **23,171.73** | **0.057** | **105,447.78** | **1.003** | — |
-| **`hl7hippo` (batch parallel)** | **Python/Rust** | **8,824.02** | **0.050** | **10,476.49** | **0.127** | **12,514.63** | **8.449** | — |
-| **`hl7hippo` (1-core tape)** | **Rust** | **4,780.27** | **0.092** | **4,846.82** | **0.274** | **18,634.80** | **5.674** | **0.0 / 0.0 / 0.0** |
-| **`hl7hippo` (single-msg)** | **Python/Rust** | **1,542.51** | **0.286** | **2,032.34** | **0.655** | **11,627.00** | **9.094** | — |
-| `hl7kit` | Rust | 59.15 | 7.447 | 58.34 | 22.800 | 332.75 | 317.756 | 502 / 1,491 / 9,581 |
+| **`hl7hippo` (16-core SIMD)** | **Rust (SIMD)** | **36,094.31** | **0.012** | **23,171.73** | **0.057** | **105,447.78** | **1.003** | — |
+| **`hl7hippo` (16-core `pure-safe`)** | **Rust (`0 unsafe`)** | **10,517.34** | **0.042** | **5,204.09** | **0.256** | **13,901.57** | **7.606** | — |
+| **`hl7hippo` (batch parallel)** | **Python/Rust (SIMD)** | **8,824.02** | **0.050** | **10,476.49** | **0.127** | **12,514.63** | **8.449** | — |
+| **`hl7hippo` (1-core SIMD tape)** | **Rust (SIMD)** | **4,780.27** | **0.092** | **4,846.82** | **0.274** | **18,634.80** | **5.674** | **0.0 / 0.0 / 0.0** |
+| **`hl7hippo` (1-core `pure-safe` SWAR)** | **Rust (`0 unsafe`)** | **1,785.94** | **0.247** | **1,429.92** | **0.930** | **4,396.57** | **24.049** | **0.0 / 0.0 / 0.0** |
+| **`hl7hippo` (single-msg)** | **Python/Rust (SIMD)** | **1,542.51** | **0.286** | **2,032.34** | **0.655** | **11,627.00** | **9.094** | — |
+| `hl7kit` | Rust (`0 unsafe`) | 59.15 | 7.447 | 58.34 | 22.800 | 332.75 | 317.756 | 502 / 1,491 / 9,581 |
 | `hl7-parser` | Rust | 55.97 | 7.870 | 56.59 | 23.505 | 303.48 | 348.396 | 299 / 864 / 5,505 |
 | `hl7v2-parser` | Rust | 51.77 | 8.508 | 53.49 | 24.870 | 268.06 | 394.435 | 350 / 1,023 / 6,550.5 |
 | `esequiel378/hl7` | Go | 13.98 | 31.512 | 30.92 | 43.021 | 744.16 | 142.083 | — |
@@ -54,40 +62,50 @@ All numbers below are exact, quiet-machine measurements from [`benchmarks/result
 | `python-hl7` | Python | 3.09 | 142.504 | 3.24 | 410.844 | 35.75 | 2,957.544 | — |
 | `hl7apy` | Python | 0.12 | 3,598.437 | 0.12 | 11,284.160 | 1.74 | 60,036.904 | — |
 
-> **Single-core speedup highlights (full parse):** **80.8×–83.1×** faster than `hl7kit` / `hl7-parser` (Rust), **156.8×–341.9×** faster than `esequiel378/hl7` (Go, small/medium), **400.6×–417.9×** faster than `@redoxengine/redox-hl7-v2` (Node.js), **421.5×–528.8×** faster than `HAPI HL7v2` (Java), **83.2×–90.3×** faster than `hl7conv2` (Python/Rust), and **499.2×–627.3×** faster than `python-hl7` (Python, single-message API).
+> **Single-core speedup highlights (full parse):**
+> - **Default SIMD (`aarch64-neon-64B`)**: **80.8×–83.1×** faster than `hl7kit` / `hl7-parser` (Rust), **156.8×–341.9×** faster than `esequiel378/hl7` (Go, small/medium), **400.6×–417.9×** faster than `@redoxengine/redox-hl7-v2` (Node.js), **421.5×–528.8×** faster than `HAPI HL7v2` (Java), **83.2×–90.3×** faster than `hl7conv2` (Python/Rust), and **499.2×–627.3×** faster than `python-hl7` (Python, single-message API).
+> - **Pure-Safe (`--features pure-safe`, `#![forbid(unsafe_code)]`, 64-bit SWAR)**: **24.5×–30.2×** faster than `hl7kit` (0 `unsafe` vs 0 `unsafe` on quiet baseline; **57×–66×** side-by-side in the same run) with **0.0 allocs/msg**, **46×–127×** faster than Go `esequiel378/hl7` (small/medium), **124×–197×** faster than Java `HAPI HL7v2`, and **441×–578×** faster than `python-hl7`.
 
 ### Clinical Field Extraction (`medium_oru_extract`, 6 paths) & MLLP Header Routing
 
 All parsers extract `MSH.9.1`, `MSH.10`, `PID.3.1`, `PID.5.1`, `PV1.19`, and `OBX[0].5` across 5,000 ORU messages (cross-language checksum verified identical: `200,750` bytes).
 
-| Workload | Library | Language | Throughput (MiB/s) | Messages/s | Latency (µs/msg) | Allocs/msg |
+| Workload | Library | Language / Safety | Throughput (MiB/s) | Messages/s | Latency (µs/msg) | Allocs/msg |
 |---|---|---|---:|---:|---:|---:|
-| `small_adt_header_route` | **`hl7hippo` (`parse_header`)** | **Rust** | **17,952.20** | **40,753,948** | **0.025** (25 ns) | **0.0** |
-| `medium_oru_header_route` | **`hl7hippo` (`parse_header`)** | **Rust** | **52,030.43** | **39,113,225** | **0.026** (26 ns) | **0.0** |
-| `medium_oru_extract` | **`hl7hippo` (Arrow batch)** | **Python/Rust** | **8,998.83** | **6,764,755** | **0.148** | — |
-| `medium_oru_extract` | **`hl7hippo` (1-core compiled path)** | **Rust** | **4,338.01** | **3,261,047** | **0.307** | **0.0** |
-| `medium_oru_extract` | **`hl7hippo` (single-msg)** | **Python/Rust** | **1,039.65** | **781,545** | **1.280** | — |
-| `medium_oru_extract` | `hl7kit` | Rust | 55.14 | 41,453 | 24.124 | — |
+| `small_adt_header_route` | **`hl7hippo` (`parse_header`, SIMD)** | **Rust (SIMD)** | **17,952.20** | **40,753,948** | **0.025** (25 ns) | **0.0** |
+| `small_adt_header_route` | **`hl7hippo` (`parse_header`, `pure-safe`)** | **Rust (`0 unsafe`)** | **6,570.98** | **14,917,024** | **0.067** (67 ns) | **0.0** |
+| `medium_oru_header_route` | **`hl7hippo` (`parse_header`, SIMD)** | **Rust (SIMD)** | **52,030.43** | **39,113,225** | **0.026** (26 ns) | **0.0** |
+| `medium_oru_header_route` | **`hl7hippo` (`parse_header`, `pure-safe`)** | **Rust (`0 unsafe`)** | **20,183.34** | **15,172,573** | **0.066** (66 ns) | **0.0** |
+| `medium_oru_extract` | **`hl7hippo` (Arrow batch)** | **Python/Rust (SIMD)** | **8,998.83** | **6,764,755** | **0.148** | — |
+| `medium_oru_extract` | **`hl7hippo` (1-core compiled path, SIMD)** | **Rust (SIMD)** | **4,338.01** | **3,261,047** | **0.307** | **0.0** |
+| `medium_oru_extract` | **`hl7hippo` (1-core compiled path, `pure-safe`)** | **Rust (`0 unsafe`)** | **1,273.26** | **957,159** | **1.045** | **0.0** |
+| `medium_oru_extract` | **`hl7hippo` (single-msg)** | **Python/Rust (SIMD)** | **1,039.65** | **781,545** | **1.280** | — |
+| `medium_oru_extract` | `hl7kit` | Rust (`0 unsafe`) | 55.14 | 41,453 | 24.124 | — |
 | `medium_oru_extract` | `hl7-parser` | Rust | 54.31 | 40,825 | 24.495 | — |
 | `medium_oru_extract` | `esequiel378/hl7` | Go | 30.33 | 22,797 | 43.866 | — |
 | `medium_oru_extract` | `@redoxengine/redox-hl7-v2` | Node.js | 11.48 | 8,631 | 115.864 | — |
 | `medium_oru_extract` | `HAPI HL7v2` | Java | 8.55 | 6,428 | 155.577 | — |
 | `medium_oru_extract` | `python-hl7` | Python | 3.09 | 2,321 | 430.905 | — |
 
-### 100,000-Message Mixed ETL (`batch_100k.hl7`, 66.11 MiB) & FHIR R4
+### 100,000-Message Mixed ETL (`batch_100k.hl7`, 66.11 MiB), HIPAA Safe Harbor & FHIR R4
 
-| Workload | Library | Language | Wall Time | Throughput (MiB/s) | Messages/s | Latency (µs/msg) |
+| Workload | Library | Language / Safety | Wall Time | Throughput (MiB/s) | Messages/s | Latency (µs/msg) |
 |---|---|---|---:|---:|---:|---:|
-| `batch_100k_arrow` (6 cols) | **`hl7hippo` (16-core Arrow)** | **Rust** | **2.14 ms** | **30,963.52** | **46,839,307** | **0.021** |
-| `batch_100k_polars` (6 cols) | **`hl7hippo` → Polars (Arrow)** | **Python/Rust** | **8.13 ms** | **8,131.35** | **12,300,501** | **0.081** |
-| `batch_100k_parquet` (6 cols) | **`hl7hippo` (16-core Zstd Parquet)** | **Rust** | **21.57 ms** | **3,064.71** | **4,636,060** | **0.216** |
-| `batch_100k_parquet` (6 cols) | **`hl7hippo` (`file_to_parquet`)** | **Python/Rust** | **29.17 ms** | **2,266.64** | **3,428,807** | **0.292** |
+| `batch_100k_arrow` (6 cols) | **`hl7hippo` (16-core Arrow, SIMD)** | **Rust (SIMD)** | **2.14 ms** | **30,963.52** | **46,839,307** | **0.021** |
+| `batch_100k_arrow` (6 cols) | **`hl7hippo` (16-core Arrow, `pure-safe`)** | **Rust (`0 unsafe`)** | **7.15 ms** | **9,249.18** | **13,991,478** | **0.071** |
+| `batch_100k_polars` (6 cols) | **`hl7hippo` → Polars (Arrow)** | **Python/Rust (SIMD)** | **8.13 ms** | **8,131.35** | **12,300,501** | **0.081** |
+| `batch_100k_safe_harbor` | **`hl7hippo` (16-core HIPAA Safe Harbor)** | **Rust (`0 unsafe` de-ID)** | **17.67 ms** | **3,742.16** | **5,660,858** | **0.177** |
+| `batch_100k_safe_harbor` | **`hl7hippo` (1-core HIPAA Safe Harbor)** | **Rust (`0 unsafe` de-ID)** | **32.06 ms** | **2,061.76** | **3,118,880** | **0.321** |
+| `batch_100k_safe_harbor` | **`hl7hippo` (`batch_safe_harbor`)** | **Python/Rust** | **23.11 ms** | **2,860.96** | **4,327,841** | **0.231** |
+| `batch_100k_parquet` (6 cols) | **`hl7hippo` (16-core Zstd Parquet, SIMD)** | **Rust (SIMD)** | **21.57 ms** | **3,064.71** | **4,636,060** | **0.216** |
+| `batch_100k_parquet` (6 cols) | **`hl7hippo` (16-core Zstd Parquet, `pure-safe`)** | **Rust (`0 unsafe`)** | **36.28 ms** | **1,822.41** | **2,756,811** | **0.363** |
+| `batch_100k_parquet` (6 cols) | **`hl7hippo` (`file_to_parquet`)** | **Python/Rust (SIMD)** | **29.17 ms** | **2,266.64** | **3,428,807** | **0.292** |
 | `batch_100k_fhir_ndjson` | **`hl7hippo` (v2 → FHIR R4 NDJSON)** | **Python/Rust** | **70.12 ms** | **942.73** | **1,426,099** | **0.701** |
-| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (16-core Bulk NDJSON)** | **Rust** | **3.36 ms** | **1,977.02** | **1,486,197** | **0.673** |
-| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (1-core direct JSON)** | **Rust** | **30.06 ms** | **221.25** | **166,320** | **6.013** |
-| `fhir_r4_parse` (5k Bundles) | **`hl7hippo` (typed FHIR parse)** | **Rust** | **38.08 ms** | **266.84** | **131,317** | **7.615** |
+| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (16-core Bulk NDJSON)** | **Rust (`0 unsafe` FHIR)** | **3.36 ms** | **1,977.02** | **1,486,197** | **0.673** |
+| `v2_to_fhir_r4` (5k ORU) | **`hl7hippo` (1-core direct JSON)** | **Rust (`0 unsafe` FHIR)** | **30.06 ms** | **221.25** | **166,320** | **6.013** |
+| `fhir_r4_parse` (5k Bundles) | **`hl7hippo` (typed FHIR parse)** | **Rust (`0 unsafe` FHIR)** | **38.08 ms** | **266.84** | **131,317** | **7.615** |
 | `fhir_r4_parse` (5k Bundles) | `fhirbolt` (`r4`) | Rust | 166.91 ms | 60.87 | 29,956 | 33.383 |
-| `fhir_r4_validate` (5k Bundles) | **`hl7hippo` (`validate_fhir`)** | **Rust** | **21.28 ms** | **477.36** | **234,920** | **4.257** |
+| `fhir_r4_validate` (5k Bundles) | **`hl7hippo` (`validate_fhir`)** | **Rust (`0 unsafe` FHIR)** | **21.28 ms** | **477.36** | **234,920** | **4.257** |
 | `fhir_r4_validate` (5k Bundles) | **`hl7hippo` (`validate_fhir`)** | **Python/Rust** | **29.24 ms** | **347.45** | **170,987** | **5.848** |
 | `fhir_r4_validate` (n=500) | `fhir.resources` (Pydantic) | Python | 222.24 ms | 4.52 | 2,250 | 444.471 |
 

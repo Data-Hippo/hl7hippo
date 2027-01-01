@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="hl7hippo SIMD HL7 v2 benchmark performance in light mode">
+  <defs>
+    <linearGradient id="hl7-bar-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2437b2"/>
+      <stop offset="100%" stop-color="#5366e0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="620" fill="#f9f9fc"/>
+  <rect x="24" y="24" width="1152" height="572" rx="12" fill="#ffffff" stroke="#d8dceb" stroke-width="2"/>
+
+  <!-- Top KPI strip -->
+  <rect x="52" y="52" width="346" height="106" rx="8" fill="#f2f3fa" stroke="#dfe2f2" stroke-width="1.5"/>
+  <text x="76" y="106" fill="#2437b2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="42" font-weight="800">36.1 GiB/s</text>
+  <text x="76" y="138" fill="#4a4d63" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">16-Core SIMD ADT Parse</text>
+
+  <rect x="426" y="52" width="346" height="106" rx="8" fill="#edf7f3" stroke="#cde7dc" stroke-width="1.5"/>
+  <text x="450" y="106" fill="#116149" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="42" font-weight="800">0.0 allocs</text>
+  <text x="450" y="138" fill="#2f5749" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">Steady-State Flat u32 Tape</text>
+
+  <rect x="800" y="52" width="348" height="106" rx="8" fill="#f2f3fa" stroke="#dfe2f2" stroke-width="1.5"/>
+  <text x="824" y="106" fill="#141626" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="42" font-weight="800">25 ns</text>
+  <text x="824" y="138" fill="#4a4d63" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">MSH Header Router (40.8M/s)</text>
+
+  <!-- Chart header -->
+  <text x="52" y="206" fill="#141626" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="700">HL7 v2 Full Parse Throughput (small_adt · Apple M4 Max)</text>
+  <text x="1148" y="206" text-anchor="end" fill="#686b81" font-family="ui-monospace, Menlo, monospace" font-size="16" font-weight="600">aarch64-neon-64B · 0 PHI</text>
+
+  <!-- Bar 1 -->
+  <text x="52" y="252" fill="#141626" font-family="system-ui, -apple-system, sans-serif" font-size="19" font-weight="700">hl7hippo (16-core SIMD · Rust)</text>
+  <text x="1148" y="252" text-anchor="end" fill="#2437b2" font-family="ui-monospace, Menlo, monospace" font-size="20" font-weight="800">36,094 MiB/s</text>
+  <rect x="52" y="264" width="1096" height="28" rx="5" fill="#f2f3fa"/>
+  <rect x="52" y="264" width="1096" height="28" rx="5" fill="url(#hl7-bar-l)"/>
+
+  <!-- Bar 2 -->
+  <text x="52" y="330" fill="#141626" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">hl7hippo (batch parallel · Python / Rust)</text>
+  <text x="1148" y="330" text-anchor="end" fill="#141626" font-family="ui-monospace, Menlo, monospace" font-size="19" font-weight="700">8,824 MiB/s</text>
+  <rect x="52" y="342" width="1096" height="26" rx="5" fill="#f2f3fa"/>
+  <rect x="52" y="342" width="520" height="26" rx="5" fill="#5b6cd9"/>
+
+  <!-- Bar 3 -->
+  <text x="52" y="406" fill="#141626" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">hl7hippo (1-core reusable tape · 0.0 allocs/msg)</text>
+  <text x="1148" y="406" text-anchor="end" fill="#116149" font-family="ui-monospace, Menlo, monospace" font-size="19" font-weight="700">4,780 MiB/s</text>
+  <rect x="52" y="418" width="1096" height="26" rx="5" fill="#f2f3fa"/>
+  <rect x="52" y="418" width="330" height="26" rx="5" fill="#116149"/>
+
+  <!-- Bar 4 -->
+  <text x="52" y="480" fill="#4a4d63" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="500">hl7kit / hl7-parser (Rust) · HAPI (Java) · python-hl7 (Python)</text>
+  <text x="1148" y="480" text-anchor="end" fill="#686b81" font-family="ui-monospace, Menlo, monospace" font-size="17" font-weight="600">3 to 59 MiB/s</text>
+  <rect x="52" y="492" width="1096" height="20" rx="4" fill="#f2f3fa"/>
+  <rect x="52" y="492" width="22" height="20" rx="4" fill="#9ea3be"/>
+
+  <!-- Footer badges -->
+  <text x="52" y="562" fill="#4a4d63" font-family="ui-monospace, Menlo, monospace" font-size="16" font-weight="600">Bidirectional FHIR R4/R5  ·  Zero-Copy Arrow / Polars / Parquet  ·  Formal Proofs: Kani + Lean 4 + CBMC</text>
+</svg>

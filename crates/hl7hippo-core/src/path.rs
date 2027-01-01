@@ -30,6 +30,34 @@ pub struct FieldPath {
     pub subcomponent: Option<usize>,
 }
 
+#[inline]
+fn invalid_path(spec: &str) -> ParseError {
+    if cfg!(kani) {
+        ParseError::InvalidPath(String::new())
+    } else {
+        ParseError::InvalidPath(spec.to_string())
+    }
+}
+
+#[inline]
+fn parse_ascii_usize(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut acc = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+        i += 1;
+    }
+    Some(acc)
+}
+
 impl FieldPath {
     /// Full exact segment ID byte slice (e.g. `b"PID"`, `b"MSHX"`).
     #[inline(always)]
@@ -39,22 +67,44 @@ impl FieldPath {
 
     /// Parse an HL7 path expression such as `"PID.5.1"`, `"PID-3-1"`, or `"OBX[2].5(0).1.2"`.
     pub fn parse(spec: &str) -> Result<Self, ParseError> {
-        let spec = spec.trim();
+        let spec = spec.trim_ascii();
         if spec.len() < 3 {
-            return Err(ParseError::InvalidPath(spec.to_string()));
+            return Err(invalid_path(spec));
         }
 
-        // Split into tokens on '.' or '-'
-        let mut parts = spec.split(['.', '-']);
-        let seg_part = parts
-            .next()
-            .ok_or_else(|| ParseError::InvalidPath(spec.to_string()))?;
+        // Split into up to 4 tokens on ASCII '.' or '-' (no Unicode searcher overhead).
+        let bytes = spec.as_bytes();
+        let mut ranges = [(0usize, 0usize); 4];
+        let mut part_count = 0usize;
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'.' || bytes[i] == b'-' {
+                if part_count >= 4 {
+                    return Err(invalid_path(spec));
+                }
+                ranges[part_count] = (start, i);
+                part_count += 1;
+                start = i + 1;
+            }
+            i += 1;
+        }
+        if part_count >= 4 {
+            return Err(invalid_path(spec));
+        }
+        ranges[part_count] = (start, bytes.len());
+        part_count += 1;
 
-        let (seg_str, seg_occurrence) = parse_indexed_token(seg_part, '[', ']')
-            .ok_or_else(|| ParseError::InvalidPath(spec.to_string()))?;
+        if part_count < 2 {
+            return Err(invalid_path(spec));
+        }
+
+        let seg_part = &spec[ranges[0].0..ranges[0].1];
+        let (seg_str, seg_occurrence) =
+            parse_indexed_token(seg_part, b'[', b']').ok_or_else(|| invalid_path(spec))?;
         let seg_bytes = seg_str.as_bytes();
         if seg_bytes.len() < 3 || seg_bytes.len() > MAX_SEG_ID_LEN {
-            return Err(ParseError::InvalidPath(spec.to_string()));
+            return Err(invalid_path(spec));
         }
         let seg_name = [seg_bytes[0], seg_bytes[1], seg_bytes[2]];
         let seg_id_u32 = u32::from_le_bytes([seg_name[0], seg_name[1], seg_name[2], 0]);
@@ -62,47 +112,45 @@ impl FieldPath {
         seg_id_buf[..seg_bytes.len()].copy_from_slice(seg_bytes);
         let seg_id_len = seg_bytes.len() as u8;
 
-        let field_part = parts
-            .next()
-            .ok_or_else(|| ParseError::InvalidPath(spec.to_string()))?;
-        let (field_num_str, repetition) = if field_part.contains('(') {
-            let (base, idx) = parse_indexed_token(field_part, '(', ')')
-                .ok_or_else(|| ParseError::InvalidPath(spec.to_string()))?;
+        let field_part = &spec[ranges[1].0..ranges[1].1];
+        let (field_num_str, repetition) = if field_part.as_bytes().contains(&b'(') {
+            let (base, idx) =
+                parse_indexed_token(field_part, b'(', b')').ok_or_else(|| invalid_path(spec))?;
             (base, Some(idx))
-        } else if field_part.contains('[') {
-            let (base, idx) = parse_indexed_token(field_part, '[', ']')
-                .ok_or_else(|| ParseError::InvalidPath(spec.to_string()))?;
+        } else if field_part.as_bytes().contains(&b'[') {
+            let (base, idx) =
+                parse_indexed_token(field_part, b'[', b']').ok_or_else(|| invalid_path(spec))?;
             (base, Some(idx))
         } else {
             (field_part, None)
         };
 
-        let field: usize = field_num_str
-            .parse()
-            .map_err(|_| ParseError::InvalidPath(spec.to_string()))?;
+        let field = parse_ascii_usize(field_num_str).ok_or_else(|| invalid_path(spec))?;
 
-        let component = match parts.next() {
-            Some(c) if !c.is_empty() => Some(
-                c.parse::<usize>()
-                    .map_err(|_| ParseError::InvalidPath(spec.to_string()))?,
-            ),
-            _ => None,
+        let component = if part_count >= 3 {
+            let c = &spec[ranges[2].0..ranges[2].1];
+            if c.is_empty() {
+                None
+            } else {
+                Some(parse_ascii_usize(c).ok_or_else(|| invalid_path(spec))?)
+            }
+        } else {
+            None
         };
 
-        let subcomponent = match parts.next() {
-            Some(sc) if !sc.is_empty() => Some(
-                sc.parse::<usize>()
-                    .map_err(|_| ParseError::InvalidPath(spec.to_string()))?,
-            ),
-            _ => None,
+        let subcomponent = if part_count >= 4 {
+            let sc = &spec[ranges[3].0..ranges[3].1];
+            if sc.is_empty() {
+                None
+            } else {
+                Some(parse_ascii_usize(sc).ok_or_else(|| invalid_path(spec))?)
+            }
+        } else {
+            None
         };
-
-        if parts.next().is_some() {
-            return Err(ParseError::InvalidPath(spec.to_string()));
-        }
 
         if matches!(component, Some(0)) || matches!(subcomponent, Some(0)) {
-            return Err(ParseError::InvalidPath(spec.to_string()));
+            return Err(invalid_path(spec));
         }
 
         Ok(Self {
@@ -119,14 +167,24 @@ impl FieldPath {
     }
 }
 
-fn parse_indexed_token(token: &str, open: char, close: char) -> Option<(&str, usize)> {
-    if let Some(open_idx) = token.find(open) {
-        if !token.ends_with(close) {
+fn parse_indexed_token(token: &str, open: u8, close: u8) -> Option<(&str, usize)> {
+    let bytes = token.as_bytes();
+    let mut open_idx = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == open {
+            open_idx = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    if let Some(oi) = open_idx {
+        if bytes.last() != Some(&close) {
             return None;
         }
-        let base = &token[..open_idx];
-        let num_str = &token[open_idx + 1..token.len() - 1];
-        let idx = num_str.parse::<usize>().ok()?;
+        let base = &token[..oi];
+        let num_str = &token[oi + 1..token.len() - 1];
+        let idx = parse_ascii_usize(num_str)?;
         Some((base, idx))
     } else {
         Some((token, 0))

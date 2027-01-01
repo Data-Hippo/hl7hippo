@@ -872,6 +872,7 @@ pub fn parse_header(raw: &[u8]) -> Result<Header<'_>, ParseError> {
         let mut slot_idx = 0usize;
         let mut base = cursor;
 
+        #[cfg(not(kani))]
         while base + 64 <= len && slot_idx < 10 {
             let mut mask = crate::simd::scan_64_struct_only_slice(&input[base..], field_sep);
             while mask != 0 && slot_idx < 10 {

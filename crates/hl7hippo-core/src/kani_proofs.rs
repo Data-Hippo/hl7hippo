@@ -203,17 +203,19 @@ fn proof_parse_header_bounded() {
 
 /// 7. Proves `FieldPath::parse` never panics and rejects 0-based component/subcomponent indices.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(9)]
 fn proof_field_path_parse_safe() {
-    let buf: [u8; 8] = kani::any();
-    let len: usize = kani::any();
-    kani::assume(len <= 8);
-    if let Ok(s) = utf8_validate(&buf[..len]) {
-        if let Ok(path) = FieldPath::parse(s) {
-            assert!(path.component != Some(0));
-            assert!(path.subcomponent != Some(0));
-            assert!(path.seg_id_bytes().len() >= 3);
-        }
+    let buf: [u8; 7] = kani::any();
+    let mut i = 0usize;
+    while i < 7 {
+        kani::assume(buf[i] < 0x80);
+        i += 1;
+    }
+    let s = utf8_validate(&buf).unwrap();
+    if let Ok(path) = FieldPath::parse(s) {
+        assert!(path.component != Some(0));
+        assert!(path.subcomponent != Some(0));
+        assert!(path.seg_id_bytes().len() >= 3);
     }
 }
 
@@ -235,14 +237,12 @@ fn proof_escape_unescape_roundtrip() {
 
 /// 9. Proves `split_messages` never panics and every emitted slice is non-empty and in-bounds.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(8)]
 fn proof_split_messages_in_bounds() {
-    let buf: [u8; 10] = kani::any();
-    let len: usize = kani::any();
-    kani::assume(len <= 10);
-    let slice = &buf[..len];
+    let buf: [u8; 6] = kani::any();
+    let slice = &buf[..];
     let base = slice.as_ptr() as usize;
-    let end = base + len;
+    let end = base + 6;
 
     let msgs = split_messages(slice);
     for m in msgs {

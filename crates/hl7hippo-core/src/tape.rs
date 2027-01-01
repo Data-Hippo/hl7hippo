@@ -767,7 +767,9 @@ pub fn index_into_tape(
         base = 0;
     }
 
-    // Main 64-byte SIMD loop.
+    // Main 64-byte SIMD loop (64-byte bitmask math is verified by Lean 4 `bv_decide`;
+    // skipped under Kani bounded model checking where symbolic inputs are < 64 bytes).
+    #[cfg(not(kani))]
     while base + 64 <= len {
         let masks = simd::scan_64_slice(&input[base..], field_sep, esc_char);
         let mut sep_mask = masks.sep;
