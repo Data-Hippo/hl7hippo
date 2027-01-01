@@ -94,11 +94,13 @@ fn proof_decode_bytes_cp1252_sound() {
     let b0: u8 = kani::any();
     let b1: u8 = kani::any();
 
-    let c1 = decode_bytes(&[b0]);
+    let b1_arr = [b0];
+    let c1 = decode_bytes(&b1_arr);
     assert!(utf8_validate(c1.as_bytes()).is_ok());
     assert!(c1.len() <= 3);
 
-    let c2 = decode_bytes(&[b0, b1]);
+    let b2_arr = [b0, b1];
+    let c2 = decode_bytes(&b2_arr);
     assert!(utf8_validate(c2.as_bytes()).is_ok());
     assert!(c2.len() <= 6);
 }
