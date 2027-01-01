@@ -66,6 +66,7 @@ def test_parse_and_query_paths():
     assert msg.get("ZZZ.1") is None
     assert hl7hippo.simd_backend() in {
         "aarch64-neon-64B",
+        "x86_64-avx512bw-64B",
         "x86_64-avx2-64B",
         "x86_64-sse2-64B",
         "scalar-64B",

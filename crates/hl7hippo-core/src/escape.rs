@@ -46,14 +46,17 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
                     b"H" | b"N" => {
                         // Highlighting markers — strip for plain text semantics.
                     }
-                    _ if code.starts_with(b"X") && code.len() >= 3 && (code.len() - 1) % 2 == 0 => {
+                    _ if code.starts_with(b"X")
+                        && code.len() >= 3
+                        && (code.len() - 1).is_multiple_of(2) =>
+                    {
                         // Hex-encoded bytes: \X0D0A\ (stack fast path up to 32 bytes).
                         let hex = &code[1..];
                         let byte_len = hex.len() / 2;
                         if byte_len <= 32 {
                             let mut stack_buf = [0u8; 32];
                             let mut ok = true;
-                            for (idx, pair) in hex.chunks_exact(2).enumerate() {
+                            for (idx, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
                                 if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
                                     stack_buf[idx] = (hi << 4) | lo;
                                 } else {
@@ -73,7 +76,7 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
                         } else {
                             let mut decoded = Vec::with_capacity(byte_len);
                             let mut ok = true;
-                            for pair in hex.chunks_exact(2) {
+                            for pair in hex.as_chunks::<2>().0 {
                                 if let (Some(hi), Some(lo)) = (hex_val(pair[0]), hex_val(pair[1])) {
                                     decoded.push((hi << 4) | lo);
                                 } else {

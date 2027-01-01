@@ -1,0 +1,48 @@
+name: Formal Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lean4-proofs:
+    name: Lean 4 (SIMD & HL7 Proofs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Lean 4 proofs and verify zero sorry
+        working-directory: formal/lean
+        run: |
+          lake build
+          if grep -rn '\bsorry\b' Hl7Hippo.lean Hl7Hippo/; then
+            echo "ERROR: Found sorry in Lean proofs!" >&2
+            exit 1
+          fi
+          echo "Lean 4 verification passed with 0 sorry."
+
+  cbmc-ffi-contracts:
+    name: CBMC (C99 FFI Contracts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CBMC
+        run: sudo apt-get update && sudo apt-get install -y cbmc
+      - name: Verify C99 FFI header layout & buffer contracts
+        run: |
+          cbmc --bounds-check --pointer-check --signed-overflow-check \
+               --unsigned-overflow-check --memory-leak-check \
+               -Icrates/hl7hippo-ffi/include formal/cbmc/verify_ffi_contracts.c
+
+  kani-rust-proofs:
+    name: Kani (Rust Bounded Model Checking)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          args: -p hl7hippo-core

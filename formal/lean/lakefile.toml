@@ -1,0 +1,6 @@
+name = "hl7hippo_formal"
+version = "0.1.0"
+defaultTargets = ["Hl7Hippo"]
+
+[[lean_lib]]
+name = "Hl7Hippo"

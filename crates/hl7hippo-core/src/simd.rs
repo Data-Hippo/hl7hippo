@@ -22,11 +22,11 @@ pub struct ChunkMasks {
 /// Caller must ensure `ptr` is valid for reading 64 bytes.
 #[inline(always)]
 pub unsafe fn scan_64(ptr: *const u8, field_sep: u8, escape_char: u8) -> ChunkMasks {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         unsafe { scan_64_neon(ptr, field_sep, escape_char) }
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         if is_x86_feature_detected!("avx512bw") {
             unsafe { scan_64_avx512(ptr, field_sep, escape_char) }
@@ -36,7 +36,7 @@ pub unsafe fn scan_64(ptr: *const u8, field_sep: u8, escape_char: u8) -> ChunkMa
             unsafe { scan_64_sse2(ptr, field_sep, escape_char) }
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         unsafe { scan_64_scalar(ptr, field_sep, escape_char) }
     }
@@ -48,11 +48,11 @@ pub unsafe fn scan_64(ptr: *const u8, field_sep: u8, escape_char: u8) -> ChunkMa
 /// Caller must ensure `ptr` is valid for reading 64 bytes.
 #[inline(always)]
 pub(crate) unsafe fn scan_64_struct_only(ptr: *const u8, field_sep: u8) -> u64 {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         unsafe { scan_64_struct_only_neon(ptr, field_sep) }
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         if is_x86_feature_detected!("avx512bw") {
             unsafe { scan_64_struct_only_avx512(ptr, field_sep) }
@@ -62,7 +62,7 @@ pub(crate) unsafe fn scan_64_struct_only(ptr: *const u8, field_sep: u8) -> u64 {
             unsafe { scan_64_struct_only_sse2(ptr, field_sep) }
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         let m = unsafe { scan_64_scalar(ptr, field_sep, 0) };
         m.sep | m.term
@@ -187,7 +187,7 @@ pub(crate) unsafe fn skip_plain_chunks(
     field_sep: u8,
     escape_char: u8,
 ) -> usize {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         use std::arch::aarch64::*;
         unsafe {
@@ -260,7 +260,7 @@ pub(crate) unsafe fn skip_plain_chunks(
         }
         base
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         if is_x86_feature_detected!("avx512bw") {
             unsafe { skip_plain_chunks_avx512(ptr, len, base, field_sep, escape_char) }
@@ -271,7 +271,7 @@ pub(crate) unsafe fn skip_plain_chunks(
             base
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         let _ = (ptr, len, field_sep, escape_char);
         base
@@ -609,8 +609,8 @@ unsafe fn scan_64_struct_only_sse2(ptr: *const u8, field_sep: u8) -> u64 {
     }
 }
 
-/// Portable scalar fallback for non-NEON / non-x86_64 targets.
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+/// Portable scalar fallback for non-NEON / non-x86_64 targets (and Kani formal verification).
+#[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 #[inline(always)]
 unsafe fn scan_64_scalar(ptr: *const u8, field_sep: u8, escape_char: u8) -> ChunkMasks {
     let slice = unsafe { std::slice::from_raw_parts(ptr, 64) };
@@ -670,11 +670,11 @@ pub fn find_byte(needle: u8, haystack: &[u8]) -> Option<usize> {
         }
         return None;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         unsafe { find_byte_neon(needle, haystack) }
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         if is_x86_feature_detected!("avx2") {
             unsafe { find_byte_avx2(needle, haystack) }
@@ -682,7 +682,7 @@ pub fn find_byte(needle: u8, haystack: &[u8]) -> Option<usize> {
             unsafe { find_byte_sse2(needle, haystack) }
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         find_byte_swar(needle, haystack)
     }
@@ -703,11 +703,11 @@ pub fn find_byte2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
         }
         return None;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         unsafe { find_byte2_neon(n1, n2, haystack) }
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         if is_x86_feature_detected!("avx2") {
             unsafe { find_byte2_avx2(n1, n2, haystack) }
@@ -715,7 +715,7 @@ pub fn find_byte2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
             unsafe { find_byte2_sse2(n1, n2, haystack) }
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         find_byte2_scalar(n1, n2, haystack)
     }
@@ -960,7 +960,7 @@ unsafe fn find_byte2_sse2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     None
 }
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 #[inline]
 fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
     let splat = u64::from_ne_bytes([needle; 8]);
@@ -987,7 +987,7 @@ fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
     None
 }
 
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 #[inline]
 fn find_byte2_scalar(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     haystack.iter().position(|&b| b == n1 || b == n2)

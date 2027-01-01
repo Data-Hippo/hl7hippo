@@ -1423,6 +1423,7 @@ pub unsafe extern "C" fn hl7_escape(
 pub extern "C" fn hl7_simd_backend() -> *const c_char {
     match simd_backend_name() {
         "aarch64-neon-64B" => c"aarch64-neon-64B".as_ptr(),
+        "x86_64-avx512bw-64B" => c"x86_64-avx512bw-64B".as_ptr(),
         "x86_64-avx2-64B" => c"x86_64-avx2-64B".as_ptr(),
         "x86_64-sse2-64B" => c"x86_64-sse2-64B".as_ptr(),
         _ => c"scalar-64B".as_ptr(),

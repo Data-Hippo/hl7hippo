@@ -1212,7 +1212,7 @@ fn is_valid_base64_str(s: &str) -> bool {
             return false;
         }
     }
-    non_ws > 0 && non_ws % 4 == 0
+    non_ws > 0 && non_ws.is_multiple_of(4)
 }
 
 fn write_mime_type(type_str: &str, subtype_str: &str, out: &mut Vec<u8>) {

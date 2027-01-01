@@ -9,6 +9,9 @@ pub mod path;
 pub mod simd;
 pub mod tape;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use batch::{extract_columns, split_messages};
 #[cfg(feature = "mmap")]
 pub use batch::MmapArchive;

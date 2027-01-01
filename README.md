@@ -5,10 +5,11 @@
 **A SIMD-accelerated, zero-allocation HL7 v2 & bidirectional FHIR R4/R5 engine for Rust and Python — with streaming MLLP routing and zero-copy Apache Arrow, Polars, DuckDB, and Parquet support.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-2021%20(MSRV%201.80)-orange.svg)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20(MSRV%201.89)-orange.svg)](Cargo.toml)
 [![Zero Dependencies](https://img.shields.io/badge/hl7hippo--core-0%20dependencies-success.svg)](crates/hl7hippo-core/Cargo.toml)
 [![Python](https://img.shields.io/badge/Python-3.9%2B%20(abi3)-3776AB.svg)](pyproject.toml)
 [![SIMD](https://img.shields.io/badge/SIMD-NEON%20%7C%20AVX--512%20%7C%20AVX2%20%7C%20SSE2-brightgreen.svg)](docs/architecture.md)
+[![Formal Verification](https://img.shields.io/badge/Formal%20Verification-Kani%20%7C%20Lean%204%20%7C%20CBMC-teal.svg)](formal/README.md)
 [![Arrow PyCapsule](https://img.shields.io/badge/Arrow-Zero--Copy%20PyCapsule-blueviolet.svg)](docs/architecture.md#4-zero-copy-apache-arrow-polars-duckdb--parquet-hl7hippo-arrow--hl7hippo-py)
 
 </div>
@@ -383,7 +384,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Correctness & Standards Verification
 
-Speed means nothing without clinical accuracy. `hl7hippo` is verified by **31 Rust tests** (0 warnings) and **85 Python integration & differential tests**:
+Speed means nothing without clinical accuracy. `hl7hippo` is verified by **35 Rust tests** (0 warnings), **86 Python integration & differential tests**, and a **3-layer formal verification suite** enforced on every commit:
+
+- **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
+  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): 9 bounded model-checking proofs directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect`, `decode_bytes`, `FieldPath::parse`, `escape`/`unescape`, `find_byte*`, and `split_messages`.
+  - **Lean 4** ([`formal/lean/`](formal/lean/)): 6 machine-checked theorems with **0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, and 64-bit escape span masking, plus unbounded inductive proofs for tape soundness and escape/unescape round-trip across all finite lengths $N \in \mathbb{N}$.
+  - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): Bounded model checking on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, and zero 64-bit overflow up to the 1 GiB HL7 limit.
 
 - **Zero-Allocation Proof (`crates/hl7hippo-core/tests/zero_alloc.rs`)**: Uses a global counting allocator to assert strictly **0 heap allocations** in steady-state `Parser::parse`, `query_path`, and `parse_header`.
 - **Adversarial Fuzz & SIMD Boundary Suite (`crates/hl7hippo-core/tests/adversarial_fuzz.rs` + `fuzz/`)**: Exercises >10,000 hostile, truncated, non-UTF-8, escape-heavy, and SIMD-boundary-aligned inputs on every `cargo test` run, plus a `cargo-fuzz` libFuzzer target covering `Parser`, `parse_header`, `split_messages`, `hl7hippo-fhir`, and `hl7hippo-ffi`.
