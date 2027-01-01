@@ -1002,30 +1002,30 @@ pub fn parse_header(raw: &[u8]) -> Result<Header<'_>, ParseError> {
 #[inline(always)]
 fn split_3_components(bytes: &[u8], delim: u8) -> (&[u8], &[u8], &[u8]) {
     let len = bytes.len();
-    let mut i = 0;
+    let mut d0 = len;
+    let mut d1 = len;
+    let mut d2 = len;
+    let mut found = 0u8;
+    let mut i = 0usize;
     while i < len {
         if bytes[i] == delim {
-            let c0 = &bytes[..i];
-            let mut j = i + 1;
-            while j < len {
-                if bytes[j] == delim {
-                    let c1 = &bytes[i + 1..j];
-                    let mut k = j + 1;
-                    while k < len {
-                        if bytes[k] == delim {
-                            return (c0, c1, &bytes[j + 1..k]);
-                        }
-                        k += 1;
-                    }
-                    return (c0, c1, &bytes[j + 1..]);
-                }
-                j += 1;
+            if found == 0 {
+                d0 = i;
+                found = 1;
+            } else if found == 1 {
+                d1 = i;
+                found = 2;
+            } else {
+                d2 = i;
+                break;
             }
-            return (c0, &bytes[i + 1..], b"");
         }
         i += 1;
     }
-    (bytes, b"", b"")
+    let c0 = &bytes[..d0];
+    let c1 = if d0 < len { &bytes[d0 + 1..d1] } else { b"" };
+    let c2 = if d1 < len { &bytes[d1 + 1..d2] } else { b"" };
+    (c0, c1, c2)
 }
 
 #[inline(always)]

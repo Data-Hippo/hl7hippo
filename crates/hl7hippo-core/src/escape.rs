@@ -11,13 +11,13 @@ const NEWLINES_64: &str = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\
 const _: () = assert!(NEWLINES_64.len() == MAX_SP_REPEAT);
 
 /// Thin output buffer: delegates directly to `String` in production, and uses a
-/// fixed-capacity bounds-checked byte buffer under Kani to avoid `RawVec::grow_amortized`
-/// symbolic realloc blowups in CBMC.
+/// fixed stack byte array under Kani to avoid `RawVec::grow_amortized` and heap
+/// pointer-aliasing blowups in CBMC.
 struct EscapeOut {
     #[cfg(not(all(kani, not(feature = "pure-safe"))))]
     inner: String,
     #[cfg(all(kani, not(feature = "pure-safe")))]
-    buf: Vec<u8>,
+    buf: [u8; 68],
     #[cfg(all(kani, not(feature = "pure-safe")))]
     len: usize,
 }
@@ -35,10 +35,17 @@ impl EscapeOut {
         {
             let _ = cap;
             Self {
-                buf: Vec::from([0u8; 16]),
+                buf: [0u8; 68],
                 len: 0,
             }
         }
+    }
+
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) {
+        self.buf[self.len] = b;
+        self.len += 1;
     }
 
     #[inline(always)]
@@ -89,11 +96,6 @@ impl EscapeOut {
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
             let end = self.len + n;
-            if end > self.buf.len() {
-                let mut grown = Vec::from([0u8; 80]);
-                grown[..self.len].copy_from_slice(&self.buf[..self.len]);
-                self.buf = grown;
-            }
             self.buf[self.len..end].copy_from_slice(&NEWLINES_64.as_bytes()[..n]);
             self.len = end;
         }
@@ -107,10 +109,10 @@ impl EscapeOut {
         }
         #[cfg(all(kani, not(feature = "pure-safe")))]
         {
-            let mut buf = self.buf;
-            buf.truncate(self.len);
+            let mut v = Vec::from(self.buf);
+            v.truncate(self.len);
             // SAFETY: only valid UTF-8 `char`/`&str` bytes were pushed.
-            unsafe { String::from_utf8_unchecked(buf) }
+            unsafe { String::from_utf8_unchecked(v) }
         }
     }
 }
@@ -232,7 +234,7 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut EscapeOut) -> 
                 }
             }
         }
-        _ if code.starts_with(b".sp") => {
+        _ if code.starts_with(b".sp") && code.len() >= 4 => {
             let suffix = code[3..].trim_ascii();
             if suffix.is_empty() {
                 out.push('\n');
@@ -274,11 +276,19 @@ fn unescape_slow(raw: &str, first_esc: usize, delims: &Delimiters) -> String {
             }
         }
         // Copy bulk non-escape slice
-        let next = find_byte(esc, &bytes[i + 1..])
-            .map(|r| i + 1 + r)
-            .unwrap_or(bytes.len());
-        out.push_str(&raw[i..next]);
-        i = next;
+        #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+        {
+            let next = find_byte(esc, &bytes[i + 1..])
+                .map(|r| i + 1 + r)
+                .unwrap_or(bytes.len());
+            out.push_str(&raw[i..next]);
+            i = next;
+        }
+        #[cfg(all(kani, not(feature = "pure-safe")))]
+        {
+            out.push_byte(bytes[i]);
+            i += 1;
+        }
     }
     out.into_string()
 }
@@ -320,14 +330,23 @@ pub fn escape<'a>(raw: &'a str, delims: &Delimiters) -> Cow<'a, str> {
     while idx < bytes.len() {
         let b = bytes[idx];
         if b >= 0x80 {
-            // Copy maximal contiguous non-ASCII UTF-8 run verbatim without re-encoding.
-            let start = idx;
-            idx += 1;
-            while idx < bytes.len() && bytes[idx] >= 0x80 {
+            #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+            {
+                // Copy maximal contiguous non-ASCII UTF-8 run verbatim without re-encoding.
+                let start = idx;
                 idx += 1;
+                while idx < bytes.len() && bytes[idx] >= 0x80 {
+                    idx += 1;
+                }
+                out.push_str(&raw[start..idx]);
+                continue;
             }
-            out.push_str(&raw[start..idx]);
-            continue;
+            #[cfg(all(kani, not(feature = "pure-safe")))]
+            {
+                out.push_byte(b);
+                idx += 1;
+                continue;
+            }
         }
         if b == delims.field {
             out.push(esc);

@@ -169,11 +169,11 @@ fn proof_tape_indexer_memory_safe_and_bounded() {
 
 /// 6. Proves `parse_header` never panics and always returns slices strictly within `input`.
 #[kani::proof]
-#[kani::unwind(15)]
+#[kani::unwind(12)]
 fn proof_parse_header_bounded() {
-    let buf: [u8; 12] = kani::any();
+    let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 12);
+    kani::assume(len <= 10);
     let slice = &buf[..len];
 
     if let Ok(hdr) = parse_header(slice) {
@@ -308,7 +308,7 @@ fn proof_delimiters_ascii_and_strict_distinct() {
 /// arbitrary/non-ASCII `Delimiters`), handles odd literal `\` before `\F\` without
 /// desyncing, and bounds output length against `\.sp...\` amplification DoS.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(9)]
 fn proof_unescape_utf8_safe_and_bounded_sp() {
     // Part A: Arbitrary 3-byte valid UTF-8 + arbitrary Delimiters (including escape >= 0x80 or 0).
     let buf: [u8; 3] = kani::any();

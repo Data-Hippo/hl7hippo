@@ -52,6 +52,7 @@ jobs:
               --harness proof_field_span_bitpacking_bijective
               --harness proof_delimiters_detect_sound
               --harness proof_delimiters_ascii_and_strict_distinct
+              --harness proof_escape_preserves_non_ascii
           - group: UTF-8 & Search
             harnesses: >-
               --harness proof_decode_bytes_cp1252_sound
@@ -63,7 +64,6 @@ jobs:
           - group: Unescape & Non-Desync
             harnesses: >-
               --harness proof_unescape_utf8_safe_and_bounded_sp
-              --harness proof_escape_preserves_non_ascii
           - group: Header & Batch
             harnesses: >-
               --harness proof_parse_header_bounded
