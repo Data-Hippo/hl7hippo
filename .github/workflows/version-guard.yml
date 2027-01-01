@@ -1,0 +1,188 @@
+name: Version Guard
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  require-version-bump:
+    name: Require Version Bump
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify strict SemVer bump and manifest sync
+        run: |
+          node - <<'EOF'
+          const { execSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          const eventName = process.env.GITHUB_EVENT_NAME || '';
+          const baseRef = eventName === 'pull_request'
+            ? `origin/${process.env.GITHUB_BASE_REF || 'main'}`
+            : 'HEAD~1';
+
+          function gitShow(ref, file) {
+            return execSync(`git show ${ref}:${file}`, { encoding: 'utf8' });
+          }
+
+          function extractTomlSectionVersion(content, sectionHeader) {
+            const lines = content.split(/\r?\n/);
+            let inSection = false;
+            for (const raw of lines) {
+              const line = raw.trim();
+              if (/^\[.+\]$/.test(line)) {
+                inSection = line === `[${sectionHeader}]`;
+                continue;
+              }
+              if (inSection) {
+                const m = /^version\s*=\s*"([^"]+)"/.exec(line);
+                if (m) return m[1].trim();
+              }
+            }
+            throw new Error(`Missing version in [${sectionHeader}]`);
+          }
+
+          function extractInternalDepVersions(cargoToml) {
+            const crates = ['hl7hippo-core', 'hl7hippo-mllp', 'hl7hippo-fhir', 'hl7hippo-arrow'];
+            const out = {};
+            for (const name of crates) {
+              const re = new RegExp(`^${name}\\s*=\\s*\\{[^\\n]*version\\s*=\\s*"([^"]+)"`, 'm');
+              const m = cargoToml.match(re);
+              if (m) out[name] = m[1].trim();
+            }
+            return out;
+          }
+
+          function parseSemver(v) {
+            const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v);
+            if (!m) throw new Error(`Invalid SemVer string: "${v}"`);
+            return {
+              major: Number(m[1]),
+              minor: Number(m[2]),
+              patch: Number(m[3]),
+              pre: m[4] ? m[4].split('.') : null,
+            };
+          }
+
+          function compareSemver(aStr, bStr) {
+            const a = parseSemver(aStr);
+            const b = parseSemver(bStr);
+            for (const k of ['major', 'minor', 'patch']) {
+              if (a[k] !== b[k]) return a[k] > b[k] ? 1 : -1;
+            }
+            if (!a.pre && !b.pre) return 0;
+            if (!a.pre) return 1;
+            if (!b.pre) return -1;
+            const len = Math.max(a.pre.length, b.pre.length);
+            for (let i = 0; i < len; i++) {
+              const ai = a.pre[i];
+              const bi = b.pre[i];
+              if (ai === undefined) return -1;
+              if (bi === undefined) return 1;
+              if (ai === bi) continue;
+              const an = /^\d+$/.test(ai);
+              const bn = /^\d+$/.test(bi);
+              if (an && bn) return Number(ai) > Number(bi) ? 1 : -1;
+              if (an !== bn) return an ? -1 : 1;
+              return ai > bi ? 1 : -1;
+            }
+            return 0;
+          }
+
+          function writeSummary(lines) {
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+            }
+          }
+
+          const headCargo = fs.readFileSync('Cargo.toml', 'utf8');
+          const headPyproject = fs.readFileSync('pyproject.toml', 'utf8');
+          const headCargoVer = extractTomlSectionVersion(headCargo, 'workspace.package');
+          const headPyVer = extractTomlSectionVersion(headPyproject, 'project');
+
+          if (headCargoVer !== headPyVer) {
+            writeSummary([
+              '### Version Guard Failed',
+              `- \`Cargo.toml\` workspace version (\`${headCargoVer}\`) does not match \`pyproject.toml\` version (\`${headPyVer}\`).`,
+            ]);
+            console.error(`Version mismatch: Cargo.toml=${headCargoVer} vs pyproject.toml=${headPyVer}`);
+            process.exit(1);
+          }
+
+          const depVers = extractInternalDepVersions(headCargo);
+          for (const [crate, ver] of Object.entries(depVers)) {
+            if (ver !== headCargoVer) {
+              writeSummary([
+                '### Version Guard Failed',
+                `- Internal crate \`${crate}\` version (\`${ver}\`) does not match workspace version (\`${headCargoVer}\`).`,
+              ]);
+              console.error(`Internal crate version mismatch: ${crate}=${ver} vs workspace=${headCargoVer}`);
+              process.exit(1);
+            }
+          }
+
+          let baseCargo;
+          try {
+            baseCargo = gitShow(baseRef, 'Cargo.toml');
+          } catch {
+            console.log(`Initial commit detected (no ${baseRef}); allowing version ${headCargoVer}.`);
+            process.exit(0);
+          }
+          const baseVer = extractTomlSectionVersion(baseCargo, 'workspace.package');
+
+          if (compareSemver(headCargoVer, baseVer) <= 0) {
+            writeSummary([
+              '### Version Guard Failed',
+              `Every change merged to \`main\` must bump the SemVer version.`,
+              `- Base (\`${baseRef}\`): \`${baseVer}\``,
+              `- Head: \`${headCargoVer}\``,
+              '',
+              'Bump `[workspace.package].version`, internal workspace dependency versions in `Cargo.toml`, and `[project].version` in `pyproject.toml`.',
+            ]);
+            console.error(`Version must be strictly greater than ${baseRef} (${baseVer}); found ${headCargoVer}.`);
+            process.exit(1);
+          }
+
+          if (eventName === 'pull_request') {
+            const existingTag = execSync(`git tag -l "v${headCargoVer}"`, { encoding: 'utf8' }).trim();
+            if (existingTag === `v${headCargoVer}`) {
+              writeSummary([
+                '### Version Guard Failed',
+                `- Tag \`v${headCargoVer}\` already exists. Choose a newer SemVer version.`,
+              ]);
+              console.error(`Tag v${headCargoVer} already exists.`);
+              process.exit(1);
+            }
+          }
+
+          if (!fs.existsSync('CHANGELOG.md')) {
+            console.error('Missing CHANGELOG.md.');
+            process.exit(1);
+          }
+          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+          const verHeadingRe = new RegExp(`^## \\[${headCargoVer.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\]`, 'm');
+          if (!verHeadingRe.test(changelog)) {
+            writeSummary([
+              '### Version Guard Failed',
+              `- \`CHANGELOG.md\` is missing a \`## [${headCargoVer}]\` entry.`,
+            ]);
+            console.error(`CHANGELOG.md must contain a "## [${headCargoVer}]" section.`);
+            process.exit(1);
+          }
+
+          writeSummary([
+            '### Version Guard Passed',
+            `- Version bump verified: \`${baseVer}\` -> \`${headCargoVer}\``,
+            '- `Cargo.toml` workspace, internal crates, `pyproject.toml`, and `CHANGELOG.md` are in sync.',
+          ]);
+          console.log(`Version bump verified: ${baseVer} -> ${headCargoVer}`);
+          EOF

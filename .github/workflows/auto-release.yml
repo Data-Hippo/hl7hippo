@@ -1,0 +1,63 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create GitHub Release on Version Bump
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag and publish GitHub Release if new version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node - <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          const lines = fs.readFileSync('Cargo.toml', 'utf8').split(/\r?\n/);
+          let inSection = false;
+          let version = '';
+          for (const raw of lines) {
+            const line = raw.trim();
+            if (/^\[.+\]$/.test(line)) { inSection = line === '[workspace.package]'; continue; }
+            if (inSection) {
+              const m = /^version\s*=\s*"([^"]+)"/.exec(line);
+              if (m) { version = m[1].trim(); break; }
+            }
+          }
+          if (!version) throw new Error('Unable to extract [workspace.package].version');
+          const tag = `v${version}`;
+
+          const existing = execFileSync('git', ['tag', '-l', tag], { encoding: 'utf8' }).trim();
+          if (existing === tag) {
+            console.log(`Tag ${tag} already exists; skipping release creation.`);
+            process.exit(0);
+          }
+
+          let notes = `Release ${tag}`;
+          if (fs.existsSync('CHANGELOG.md')) {
+            const cl = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|$)`, 'm');
+            const m = re.exec(cl);
+            if (m && m[1].trim()) notes = m[1].trim();
+          }
+          fs.writeFileSync('/tmp/release-notes.md', notes + '\n');
+
+          execFileSync('gh', [
+            'release', 'create', tag,
+            '--title', tag,
+            '--notes-file', '/tmp/release-notes.md',
+            '--target', process.env.GITHUB_SHA,
+          ], { stdio: 'inherit' });
+          EOF
