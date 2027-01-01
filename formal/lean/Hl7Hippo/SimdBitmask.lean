@@ -4,7 +4,7 @@ import Std.Tactic.BVDecide
 # Formal SIMD Bitmask & Bit-Packing Proofs for `hl7hippo-core`
 
 Every theorem in this file is kernel-checked by Lean 4's `bv_decide` SAT/bitvector
-proof checker with zero `sorry`.
+proof checker with zero unproven axioms.
 -/
 
 namespace Hl7Hippo.Simd
@@ -59,6 +59,7 @@ bitmask with zero carry-bleed or bit corruption.
 theorem neon_movemask_byte_exact (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) :
     neonMovemaskByte b0 b1 b2 b3 b4 b5 b6 b7 =
     specBitmaskByte b0 b1 b2 b3 b4 b5 b6 b7 := by
+  simp only [neonMovemaskByte, specBitmaskByte, cmpByte]
   bv_decide
 
 /--
@@ -92,6 +93,7 @@ HL7 delimiters.
 -/
 theorem nibble_lut_exact (x t0 t1 t2 t3 : BitVec 8) :
     nibbleLutHit x t0 t1 t2 t3 = (x == t0 || x == t1 || x == t2 || x == t3) := by
+  simp only [nibbleLutHit, nibbleLutLo, nibbleLutHi]
   bv_decide
 
 /-- Exact model of `FieldSpan::new` 32-bit `len_and_flags` bit packing. -/
@@ -112,6 +114,7 @@ theorem field_span_packing_exact (len : BitVec 32) (hasEsc verbatim : Bool)
     (packed &&& 0x3FFFFFFF#32) = len ∧
     ((packed &&& 0x80000000#32) != 0#32) = hasEsc ∧
     ((packed &&& 0x40000000#32) != 0#32) = verbatim := by
+  simp only [packFieldSpan]
   bv_decide
 
 /--
@@ -126,6 +129,17 @@ theorem escape_span_mask_exact (cursor bit k : BitVec 64)
     (hcb : cursor ≤ bit) (hb : bit < 64#64) (hk : k < 64#64) :
     let spanMask := ((1#64 <<< bit) - 1#64) &&& ((~~~0#64) <<< cursor)
     (((spanMask >>> k) &&& 1#64) == 1#64) = (BitVec.ule cursor k && BitVec.ult k bit) := by
+  bv_decide
+
+/--
+**Theorem 7 (Printable ASCII Delimiters Never Split UTF-8)**:
+Every printable non-whitespace ASCII delimiter byte `0x21 <= b <= 0x7E` has its
+high bit clear (`(b &&& 0x80#8) = 0#8`), so it is strictly disjoint from all
+UTF-8 multi-byte lead bytes (`>= 0xC0`) and continuation bytes (`0x80..=0xBF`).
+-/
+theorem ascii_delim_never_splits_utf8 (b : BitVec 8)
+    (hlo : 0x21#8 ≤ b) (hhi : b ≤ 0x7E#8) :
+    (b &&& 0x80#8) = 0#8 ∧ ¬(0x80#8 ≤ b ∧ b ≤ 0xBF#8) ∧ ¬(0xC0#8 ≤ b) := by
   bv_decide
 
 end Hl7Hippo.Simd

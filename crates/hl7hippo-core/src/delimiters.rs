@@ -57,7 +57,56 @@ impl Delimiters {
         }
     }
 
+    /// Returns `true` iff `b` is a valid printable non-whitespace ASCII delimiter byte (`0x21..=0x7E`).
+    #[inline(always)]
+    pub const fn is_valid_delimiter_byte(b: u8) -> bool {
+        b >= 0x21 && b <= 0x7E
+    }
+
+    /// Returns `true` iff `b` is a valid strict HL7 v2 delimiter byte: printable non-whitespace
+    /// ASCII (`0x21..=0x7E`) and non-alphanumeric.
+    #[inline(always)]
+    pub const fn is_strict_delimiter_byte(b: u8) -> bool {
+        b >= 0x21 && b <= 0x7E && !b.is_ascii_alphanumeric()
+    }
+
+    /// Returns `true` iff all 5 (or 6 with v2.7 truncation) delimiters are printable
+    /// non-alphanumeric ASCII and pairwise distinct.
+    #[inline]
+    pub const fn is_valid_strict(&self) -> bool {
+        let arr = [
+            self.field,
+            self.component,
+            self.repetition,
+            self.escape,
+            self.subcomponent,
+            match self.truncation {
+                Some(t) => t,
+                None => 0,
+            },
+        ];
+        let count = if self.truncation.is_some() { 6 } else { 5 };
+        let mut i = 0;
+        while i < count {
+            if !Self::is_strict_delimiter_byte(arr[i]) {
+                return false;
+            }
+            let mut j = i + 1;
+            while j < count {
+                if arr[i] == arr[j] {
+                    return false;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// Detect delimiters from the start of an HL7 v2 message (must begin with `MSH`, `FHS`, or `BHS`).
+    ///
+    /// Always enforces that `field`, `component`, `repetition`, `escape`, `subcomponent`, and
+    /// optional `truncation` are printable non-whitespace ASCII (`0x21..=0x7E`).
     #[inline]
     pub fn detect(input: &[u8]) -> Result<(Self, usize), ParseError> {
         if input.len() < 8 {
@@ -68,7 +117,7 @@ impl Delimiters {
             return Err(ParseError::MissingMshHeader);
         }
         let field = input[3];
-        if field == b'\r' || field == b'\n' {
+        if !Self::is_valid_delimiter_byte(field) {
             return Err(ParseError::InvalidDelimiters);
         }
 
@@ -86,6 +135,13 @@ impl Delimiters {
         if enc.len() < 4 {
             return Err(ParseError::InvalidDelimiters);
         }
+        let mut idx = 0;
+        while idx < enc.len() {
+            if !Self::is_valid_delimiter_byte(enc[idx]) {
+                return Err(ParseError::InvalidDelimiters);
+            }
+            idx += 1;
+        }
 
         let truncation = if enc.len() >= 5 { Some(enc[4]) } else { None };
         Ok((
@@ -99,6 +155,17 @@ impl Delimiters {
             },
             end,
         ))
+    }
+
+    /// Detect delimiters and enforce `ParseMode::Strict` rules (pairwise distinct, non-alphanumeric
+    /// printable ASCII across all 5 or 6 delimiters) when `mode == ParseMode::Strict`.
+    #[inline]
+    pub fn detect_with_mode(input: &[u8], mode: ParseMode) -> Result<(Self, usize), ParseError> {
+        let (delims, end) = Self::detect(input)?;
+        if mode == ParseMode::Strict && !delims.is_valid_strict() {
+            return Err(ParseError::InvalidDelimiters);
+        }
+        Ok((delims, end))
     }
 }
 

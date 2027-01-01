@@ -112,6 +112,25 @@ All parsers extract `MSH.9.1`, `MSH.10`, `PID.3.1`, `PID.5.1`, `PV1.19`, and `OB
 
 ---
 
+## Real-World Bugs We Save You From
+
+We empirically audited **10 widely used HL7 v2 libraries across Python, Rust, Go, Node.js, and Java** against real hospital feeds and adversarial inputs (and fixed & formally proved **8 edge cases** that the same audit uncovered in `hl7hippo` itself). Full reproducers, exact `file:line` citations, and the 11-library compatibility matrix live in [`docs/bug-immunity.md`](docs/bug-immunity.md).
+
+| Peer Library (Version Audited) | Top Verified Production Failure Mode | How `hl7hippo` Solves & Formally Proves Immunity |
+|---|---|---|
+| `HAPI HL7v2` (`2.3` / HEAD) | **Live XXE file exfiltration** & **Billion Laughs** XML expansion (`disallow-doctype-decl=false`); `DefaultEscaping` deletes literal `\` in paths; 5 uncaught runtime exceptions still on HEAD | Pure ER7 parser (zero XML attack surface); non-desyncing literal `\` decoder (Lean 4 `unescape_no_desync_after_literal_esc`) + total `Result`/`ValueError` API |
+| `hl7apy` (`1.3.5`) | **100% silent drop of all segments after `MSH`** on `\r\n` CRLF and on Z-segments (`find_groups=True`); `IndexError` on v2.7 `<12` MSH fields; 5.75 s on 50k reps | Native `\r`/`\n`/`\r\n` + Z-segment preservation (Lean 4 `indexTape_sound` & `v27_truncation_msh2_preserves_field_count`); 50k reps in `0.6 ms` |
+| `hl7parser` (`0.7.5`) | **`HL7Message.type` silently returns `MSH-10` Control ID** instead of `MSH-9`; negative half-hour timezone `-0330` corrupted to **`-0430`**; `<8`-byte `TypeError` | Exact verbatim `MSH-1`/`MSH-2` & `MSH-9`/`MSH-10` indexing (Kani `proof_tape_indexer_memory_safe_and_bounded`); zero-copy verbatim timestamps |
+| `python-hl7` (`0.6.1`) | **416,666× memory-amplification DoS** on `\.br5000000\`; `AssertionError` on `MSH\|^^^^\|`; CRLF corrupts segment IDs to `\nPID`; concatenated MLLP silently merged | Bounded `\.spN\` cap & verbatim `\.brN\` (Kani `proof_unescape_utf8_safe_and_bounded_sp`); strict distinct ASCII delims (`proof_delimiters_ascii_and_strict_distinct`); `MllpDecoder` + `split_messages` |
+| `hl7conv2` (`0.3.0`) | **Live Rust `PanicException`** on reversed brackets `"1][0"`; sparse-index OOM bomb; unescape-before-split turns `\S\` into fake components; `validate()` rejects `PV1`/`NK1`/`IN1` | Zero-panic verified Rust core (13 Kani harnesses); splits on structural delimiters before lazy unescape; validates standard alphanumeric segment IDs |
+| `hl7-parser` (`0.3.0`) | **Literal `todo!()` panic** on large query index & **UTF-8 char-boundary panic** on multi-byte escape; v2.7 `#` shifts every MSH field by +1; `\r\r` & fieldless `NTE` drop all trailing segments | Checked path parsing (Kani `proof_field_path_parse_safe`); ASCII-only delimiter proof (Lean 4 `ascii_delim_never_splits_utf8`); v2.7 `#` proof (`v27_truncation_msh2_preserves_field_count`) |
+| `hl7kit` (`0.2.0`) | **Silently trims trailing spaces** from `OBX-5`; merges concatenated MLLP frames into 1 corrupted message; drops v2.7 `#` & leaves `\L\` undecoded | Preserves trailing clinical spaces in `parse()` and `split_messages()`; cleanly separates multi-MLLP streams (`proof_split_messages_in_bounds`); decodes v2.7 `\L\` → `#` |
+| `hl7v2-rs` (`1.5.0`) | **Rejects all HL7 v2.7 `#` messages**; double-escapes `\H\`/`\X0D0A\` on `normalize`; `query::get` drops components past `.1`; `ack()` emits `ACK^ADT`; JSON sparse-index OOM bomb | Full v2.7 `#` + lossless raw-byte round-trips; full composite field queries; RFC/HL7-compliant `ACK^A01`; zero sparse-index allocations |
+| `esequiel378/hl7` (`v0.1.0`) | **5 verified runtime panics** (incl. `index out of range [-1]`); UTF-8 BOM & MLLP shift all MSH fields off-by-1; single-component structs dropped; repeating `OBX` overwritten; 10 MiB OBX cliff | Clean BOM/MLLP stripping; exact 3-byte segment matching (Kani `proof_segment_id_no_prefix_collision`); zero-copy repeating segments & 11 MiB+ OBX in `0.51 ms` |
+| `@redoxengine/redox-hl7-v2` (`v1.0.1` / `v2.0.2`) | **11 uncaught `TypeError`s** incl. `Object.prototype` lookup (`constructor`/`__proto__`); `\E\F\` corrupted to `\E\|`; **all Z-segments & out-of-order `NK1` silently deleted** | Zero schema/prototype lookup traps; exact single-pass escape decoding (Lean 4 `unescape_escape_id` & `unescape_no_desync_after_literal_esc`); preserves every Z-segment and segment order |
+
+---
+
 ## Architecture Overview
 
 ```text
@@ -384,12 +403,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Correctness & Standards Verification
 
-Speed means nothing without clinical accuracy. `hl7hippo` is verified by **35 Rust tests** (0 warnings), **86 Python integration & differential tests**, and a **3-layer formal verification suite** enforced on every commit:
+Speed means nothing without clinical accuracy. `hl7hippo` is verified by **42 Rust tests** (0 warnings), **92 Python integration, differential & bug-immunity tests**, and a **3-layer formal verification suite** enforced on every commit:
 
-- **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
-  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): 9 bounded model-checking proofs directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect`, `decode_bytes`, `FieldPath::parse`, `escape`/`unescape`, `find_byte*`, and `split_messages`.
-  - **Lean 4** ([`formal/lean/`](formal/lean/)): 6 machine-checked theorems with **0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, and 64-bit escape span masking, plus unbounded inductive proofs for tape soundness and escape/unescape round-trip across all finite lengths $N \in \mathbb{N}$.
-  - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): Bounded model checking on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, and zero 64-bit overflow up to the 1 GiB HL7 limit.
+- **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`docs/bug-immunity.md`](docs/bug-immunity.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
+  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): **13 bounded model-checking proofs** directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect` (printable ASCII & `Strict` distinctness), `decode_bytes`, `FieldPath::parse`, `escape`/`unescape` (UTF-8 safety, non-desync, bounded `\.spN\`), `MSHX` prefix non-collision, `find_byte*`, and `split_messages`.
+  - **Lean 4** ([`formal/lean/`](formal/lean/)): **9 machine-checked theorems with 0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, 64-bit escape span masking, and ASCII delimiter UTF-8 disjointness, plus unbounded inductive proofs for tape soundness, HL7 v2.7 5-char `MSH-2` field-count preservation, escape/unescape round-trip, and non-desync after literal escape characters across all finite lengths $N \in \mathbb{N}$.
+  - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): Bounded model checking on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, zero 64-bit overflow up to the 1 GiB HL7 limit, and C99 ASCII printable/distinct delimiter contracts.
+- **Peer Bug-Immunity Regression Suites (`crates/hl7hippo-core/tests/peer_bug_immunity.rs` & `tests/test_peer_bug_immunity.py`)**: Executable Rust and Python regression suites reproducing every crash, DoS, silent corruption, and hospital-feed edge case catalogued in [`docs/bug-immunity.md`](docs/bug-immunity.md).
 
 - **Zero-Allocation Proof (`crates/hl7hippo-core/tests/zero_alloc.rs`)**: Uses a global counting allocator to assert strictly **0 heap allocations** in steady-state `Parser::parse`, `query_path`, and `parse_header`.
 - **Adversarial Fuzz & SIMD Boundary Suite (`crates/hl7hippo-core/tests/adversarial_fuzz.rs` + `fuzz/`)**: Exercises >10,000 hostile, truncated, non-UTF-8, escape-heavy, and SIMD-boundary-aligned inputs on every `cargo test` run, plus a `cargo-fuzz` libFuzzer target covering `Parser`, `parse_header`, `split_messages`, `hl7hippo-fhir`, and `hl7hippo-ffi`.
@@ -406,7 +426,7 @@ Speed means nothing without clinical accuracy. `hl7hippo` is verified by **35 Ru
 # 1. Run full Rust test suite (all crates + zero-allocation verification)
 cargo test --workspace
 
-# 2. Build & install release Python wheel, then run all 85 Python + differential tests
+# 2. Build & install release Python wheel, then run all 92 Python + differential + bug-immunity tests
 maturin develop --release
 .venv/bin/pytest -v tests/
 

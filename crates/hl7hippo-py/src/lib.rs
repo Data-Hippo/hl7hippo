@@ -646,21 +646,17 @@ fn py_parse_header(data: &Bound<'_, PyAny>) -> PyResult<PyHeader> {
     with_input_bytes(data, |bytes| {
         let h = parse_header(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyHeader {
-            sending_app: h.sending_app_str().to_string(),
-            sending_facility: h.sending_facility_str().to_string(),
-            receiving_app: std::str::from_utf8(h.receiving_app).unwrap_or("").to_string(),
-            receiving_facility: std::str::from_utf8(h.receiving_facility)
-                .unwrap_or("")
-                .to_string(),
-            timestamp: std::str::from_utf8(h.timestamp).unwrap_or("").to_string(),
-            message_type: h.message_type_str().to_string(),
-            trigger_event: h.trigger_event_str().to_string(),
-            message_structure: std::str::from_utf8(h.message_structure)
-                .unwrap_or("")
-                .to_string(),
-            control_id: h.control_id_str().to_string(),
-            processing_id: std::str::from_utf8(h.processing_id).unwrap_or("").to_string(),
-            version: h.version_str().to_string(),
+            sending_app: hl7hippo_core::decode_bytes(h.sending_app).into_owned(),
+            sending_facility: hl7hippo_core::decode_bytes(h.sending_facility).into_owned(),
+            receiving_app: hl7hippo_core::decode_bytes(h.receiving_app).into_owned(),
+            receiving_facility: hl7hippo_core::decode_bytes(h.receiving_facility).into_owned(),
+            timestamp: hl7hippo_core::decode_bytes(h.timestamp).into_owned(),
+            message_type: hl7hippo_core::decode_bytes(h.message_type).into_owned(),
+            trigger_event: hl7hippo_core::decode_bytes(h.trigger_event).into_owned(),
+            message_structure: hl7hippo_core::decode_bytes(h.message_structure).into_owned(),
+            control_id: hl7hippo_core::decode_bytes(h.control_id).into_owned(),
+            processing_id: hl7hippo_core::decode_bytes(h.processing_id).into_owned(),
+            version: hl7hippo_core::decode_bytes(h.version).into_owned(),
         })
     })
 }

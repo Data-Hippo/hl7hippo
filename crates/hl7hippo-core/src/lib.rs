@@ -18,7 +18,10 @@ pub use batch::MmapArchive;
 pub use builder::{AckCode, MessageBuilder, SegmentBuilder, generate_ack};
 pub use delimiters::{Delimiters, ParseError, ParseMode};
 pub use escape::{escape as escape_hl7, unescape as unescape_hl7};
-pub use message::{Component, Field, Header, Message, OwnedMessage, Repetition, Segment, SubComponent, parse, parse_header};
+pub use message::{
+    Component, Field, Header, Message, OwnedMessage, Repetition, Segment, SubComponent,
+    decode_bytes, parse, parse_header,
+};
 pub use path::FieldPath;
 pub use simd::simd_backend_name;
 pub use tape::{FieldSpan, Parser, SegmentEntry, Tape};

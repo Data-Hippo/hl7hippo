@@ -368,7 +368,10 @@ fn start_segment_at(
     *seg_start = pos;
     *seg_first_field = f_len as u32;
     *seg_id_u32 = id;
-    *header_special_left = if rem.len() >= 3 && is_header_id(id) {
+    let is_exact_3 = rem.len() == 3
+        || (rem.len() > 3
+            && (rem[3] == field_sep || rem[3] == b'\r' || rem[3] == b'\n'));
+    *header_special_left = if is_exact_3 && is_header_id(id) {
         2
     } else {
         0
@@ -478,7 +481,7 @@ pub fn index_into_tape(
         }
     }
 
-    let (delims, msh2_end) = Delimiters::detect(input)?;
+    let (delims, msh2_end) = Delimiters::detect_with_mode(input, mode)?;
     if mode == ParseMode::Strict
         && msh2_end < len
         && input[msh2_end] != delims.field

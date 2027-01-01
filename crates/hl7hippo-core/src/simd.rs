@@ -183,13 +183,14 @@ unsafe fn scan_64_neon(ptr: *const u8, field_sep: u8, escape_char: u8) -> ChunkM
 pub(crate) unsafe fn skip_plain_chunks(
     ptr: *const u8,
     len: usize,
-    mut base: usize,
+    base: usize,
     field_sep: u8,
     escape_char: u8,
 ) -> usize {
     #[cfg(all(target_arch = "aarch64", not(kani)))]
     {
         use std::arch::aarch64::*;
+        let mut base = base;
         unsafe {
             // Exact 4-bit nibble LUT: bit k is set iff byte matches target k (0 false positives).
             let mut lo_arr = [0u8; 16];

@@ -46,12 +46,7 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
             || input[pos - 1] == 0x0B;
         if at_line_start && pos + 8 <= len {
             let sep = input[pos + 3];
-            if sep != b'\r'
-                && sep != b'\n'
-                && sep != b' '
-                && sep != b'\t'
-                && !sep.is_ascii_alphanumeric()
-            {
+            if (0x21..=0x7E).contains(&sep) && !sep.is_ascii_alphanumeric() {
                 if let Some(prev) = prev_start {
                     let slice = trim_message_slice(&input[prev..pos]);
                     if !slice.is_empty() {
@@ -104,7 +99,7 @@ fn is_batch_envelope_line(line: &[u8]) -> bool {
 #[inline]
 fn trim_message_slice(mut slice: &[u8]) -> &[u8] {
     while let Some(&last) = slice.last() {
-        if last == b'\r' || last == b'\n' || last == 0x1C || last == b' ' {
+        if last == b'\r' || last == b'\n' || last == 0x1C || last == 0x0B {
             slice = &slice[..slice.len() - 1];
         } else {
             break;

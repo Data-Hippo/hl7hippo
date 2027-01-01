@@ -154,10 +154,63 @@ static void verify_field_flag_bitmask_disjoint(void) {
     assert((HL7_FIELD_HAS_ESC & HL7_FIELD_VERBATIM) == 0);
 }
 
+static int is_printable_ascii_delim(uint8_t b) {
+    return b >= 0x21U && b <= 0x7EU;
+}
+
+static int is_strict_ascii_delim(uint8_t b) {
+    int is_digit = (b >= (uint8_t)'0' && b <= (uint8_t)'9');
+    int is_upper = (b >= (uint8_t)'A' && b <= (uint8_t)'Z');
+    int is_lower = (b >= (uint8_t)'a' && b <= (uint8_t)'z');
+    return is_printable_ascii_delim(b) && !is_digit && !is_upper && !is_lower;
+}
+
+static void verify_delim_ascii_printable_and_distinct(void) {
+    Hl7FlatTapeHeader hdr;
+    hdr.seg_count = 1U;
+    hdr.field_count = 3U;
+    hdr.trim_start = 0U;
+    hdr.trim_end = 9U;
+
+    uint8_t has_trunc = nondet_u8() & 1U;
+    hdr.delim_len = has_trunc ? 6U : 5U;
+    hdr.flags = has_trunc ? HL7_HEADER_FLAG_HAS_TRUNC : 0U;
+
+    for (uint8_t i = 0; i < 6U; ++i) {
+        hdr.delimiters[i] = nondet_u8();
+    }
+    if (!has_trunc) {
+        __CPROVER_assume(hdr.delimiters[5] == 0U);
+    }
+
+    for (uint8_t i = 0; i < hdr.delim_len; ++i) {
+        __CPROVER_assume(is_strict_ascii_delim(hdr.delimiters[i]));
+        for (uint8_t j = (uint8_t)(i + 1U); j < hdr.delim_len; ++j) {
+            __CPROVER_assume(hdr.delimiters[i] != hdr.delimiters[j]);
+        }
+    }
+
+    assert(hdr.delim_len == 5U || hdr.delim_len == 6U);
+    assert(((hdr.flags & HL7_HEADER_FLAG_HAS_TRUNC) != 0U) == (hdr.delim_len == 6U));
+    if (hdr.delim_len == 5U) {
+        assert(hdr.delimiters[5] == 0U);
+    }
+    for (uint8_t i = 0; i < hdr.delim_len; ++i) {
+        uint8_t b = hdr.delimiters[i];
+        assert(b >= 0x21U && b <= 0x7EU);
+        assert((b & 0x80U) == 0U);
+        assert(b != 0x00U && b != (uint8_t)'\r' && b != (uint8_t)'\n' && b != (uint8_t)' ');
+        for (uint8_t j = (uint8_t)(i + 1U); j < hdr.delim_len; ++j) {
+            assert(b != hdr.delimiters[j]);
+        }
+    }
+}
+
 int main(void) {
     verify_copy_bytes_contract();
     verify_flat_tape_no_overflow_up_to_1gib();
     verify_flat_tape_writer_bounds();
     verify_field_flag_bitmask_disjoint();
+    verify_delim_ascii_printable_and_distinct();
     return 0;
 }

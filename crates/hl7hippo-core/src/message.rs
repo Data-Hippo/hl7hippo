@@ -7,7 +7,7 @@ use crate::tape::{FieldSpan, Parser, SegmentEntry, Tape};
 
 /// Decode bytes to UTF-8 with inline ASCII fast path and ISO-8859-1 / Windows-1252 fallback.
 #[inline(always)]
-pub(crate) fn decode_bytes<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
+pub fn decode_bytes<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
     if bytes.is_ascii() {
         // SAFETY: Every ASCII byte (< 0x80) is valid UTF-8.
         return Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) });
@@ -106,25 +106,38 @@ impl<'a, 't> Message<'a, 't> {
         })
     }
 
-    /// Find the first segment matching a 3-character ID (e.g., `"PID"`, `"OBX"`).
+    #[inline(always)]
+    fn seg_id_bytes(&self, entry: &SegmentEntry) -> &'a [u8] {
+        let f0 = self.tape.fields[entry.first_field as usize];
+        &self.raw[f0.start as usize..f0.end()]
+    }
+
+    /// Find the first segment matching an exact segment ID (e.g., `"PID"`, `"OBX"`, `"MSHX"`).
     #[inline]
     pub fn segment(&self, id: &str) -> Option<Segment<'a, 't>> {
-        let target = SegmentEntry::pack_id_slice(id.as_bytes());
-        self.segment_by_id_u32(target, 0)
+        self.segment_nth(id, 0)
     }
 
-    /// Find the `occurrence`-th (0-based) segment matching a 3-character ID.
+    /// Find the `occurrence`-th (0-based) segment matching an exact segment ID.
     #[inline]
     pub fn segment_nth(&self, id: &str, occurrence: usize) -> Option<Segment<'a, 't>> {
-        let target = SegmentEntry::pack_id_slice(id.as_bytes());
-        self.segment_by_id_u32(target, occurrence)
+        let id_bytes = id.as_bytes();
+        let target = SegmentEntry::pack_id_slice(id_bytes);
+        self.segment_by_id_bytes(id_bytes, target, occurrence)
     }
 
+    /// Find the `occurrence`-th (0-based) segment matching exact `id_bytes` using packed `target`
+    /// as an O(1) prefilter (prevents 3-byte prefix collisions such as `"MSH"` vs `"MSHX"`).
     #[inline(always)]
-    pub fn segment_by_id_u32(&self, target: u32, occurrence: usize) -> Option<Segment<'a, 't>> {
+    pub fn segment_by_id_bytes(
+        &self,
+        id_bytes: &[u8],
+        target: u32,
+        occurrence: usize,
+    ) -> Option<Segment<'a, 't>> {
         if occurrence == 0 {
             for entry in &self.tape.segments {
-                if entry.id_u32 == target {
+                if entry.id_u32 == target && self.seg_id_bytes(entry) == id_bytes {
                     return Some(Segment {
                         raw: self.raw,
                         tape: self.tape,
@@ -136,7 +149,7 @@ impl<'a, 't> Message<'a, 't> {
         }
         let mut rem = occurrence;
         for entry in &self.tape.segments {
-            if entry.id_u32 == target {
+            if entry.id_u32 == target && self.seg_id_bytes(entry) == id_bytes {
                 if rem == 0 {
                     return Some(Segment {
                         raw: self.raw,
@@ -150,14 +163,58 @@ impl<'a, 't> Message<'a, 't> {
         None
     }
 
-    /// Iterate over all segments matching a 3-character ID (e.g., all `"OBX"` segments).
+    #[inline(always)]
+    pub fn segment_by_id_u32(&self, target: u32, occurrence: usize) -> Option<Segment<'a, 't>> {
+        let expected_len = if (target >> 16) != 0 {
+            3
+        } else if (target >> 8) != 0 {
+            2
+        } else if target != 0 {
+            1
+        } else {
+            0
+        };
+        if occurrence == 0 {
+            for entry in &self.tape.segments {
+                if entry.id_u32 == target
+                    && self.tape.fields[entry.first_field as usize].len() == expected_len
+                {
+                    return Some(Segment {
+                        raw: self.raw,
+                        tape: self.tape,
+                        entry,
+                    });
+                }
+            }
+            return None;
+        }
+        let mut rem = occurrence;
+        for entry in &self.tape.segments {
+            if entry.id_u32 == target
+                && self.tape.fields[entry.first_field as usize].len() == expected_len
+            {
+                if rem == 0 {
+                    return Some(Segment {
+                        raw: self.raw,
+                        tape: self.tape,
+                        entry,
+                    });
+                }
+                rem -= 1;
+            }
+        }
+        None
+    }
+
+    /// Iterate over all segments matching an exact segment ID (e.g., all `"OBX"` segments).
     #[inline]
-    pub fn segments_by_id<'s>(&'s self, id: &str) -> impl Iterator<Item = Segment<'a, 't>> + 's {
-        let target = SegmentEntry::pack_id_slice(id.as_bytes());
+    pub fn segments_by_id<'s>(&'s self, id: &'s str) -> impl Iterator<Item = Segment<'a, 't>> + 's {
+        let id_bytes = id.as_bytes();
+        let target = SegmentEntry::pack_id_slice(id_bytes);
         self.tape
             .segments
             .iter()
-            .filter(move |e| e.id_u32 == target)
+            .filter(move |e| e.id_u32 == target && self.seg_id_bytes(e) == id_bytes)
             .map(move |entry| Segment {
                 raw: self.raw,
                 tape: self.tape,
@@ -168,7 +225,11 @@ impl<'a, 't> Message<'a, 't> {
     /// Evaluate a pre-compiled `FieldPath` with zero allocations (returns raw unescaped value).
     #[inline]
     pub fn query_path(&self, path: &FieldPath) -> Option<Cow<'a, str>> {
-        let seg = self.segment_by_id_u32(path.seg_id_u32, path.seg_occurrence)?;
+        let seg = self.segment_by_id_bytes(
+            path.seg_id_bytes(),
+            path.seg_id_u32,
+            path.seg_occurrence,
+        )?;
         let field = seg.field(path.field)?;
 
         if field.is_verbatim() {
@@ -192,7 +253,11 @@ impl<'a, 't> Message<'a, 't> {
     /// Evaluate a raw byte slice for a pre-compiled `FieldPath` (zero-copy, skips unescaping).
     #[inline]
     pub fn query_path_raw_bytes(&self, path: &FieldPath) -> Option<&'a [u8]> {
-        let seg = self.segment_by_id_u32(path.seg_id_u32, path.seg_occurrence)?;
+        let seg = self.segment_by_id_bytes(
+            path.seg_id_bytes(),
+            path.seg_id_u32,
+            path.seg_occurrence,
+        )?;
         let field = seg.field(path.field)?;
 
         if field.is_verbatim() {

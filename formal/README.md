@@ -1,48 +1,68 @@
 # Formal Verification Suite for `hl7hippo`
 
-`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers**, all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml):
+`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **13 AWS Kani harnesses**, **9 Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
 
-## 1. AWS Kani — Bounded Model Checking on Production Rust Code
+For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md).
+
+---
+
+## 1. AWS Kani — Bounded Model Checking on Production Rust Code (13 Proofs)
 Location: [`crates/hl7hippo-core/src/kani_proofs.rs`](../crates/hl7hippo-core/src/kani_proofs.rs)
 
 Exhaustively verifies (via SAT/SMT symbolic execution over `kani::any()`) directly on the compiled Rust MIR:
-- `proof_field_span_bitpacking_bijective`: Lossless 32-bit `len_and_flags` bit-packing across the entire `u32` domain.
-- `proof_delimiters_detect_sound`: Zero panics / OOB reads and exact `MSH-1`/`MSH-2` postconditions.
-- `proof_decode_bytes_cp1252_sound`: Pure-Rust Windows-1252 / UTF-8 decoder always produces valid UTF-8.
-- `proof_byte_search_matches_spec`: Zero-dep SIMD/SWAR `find_byte`, `find_byte2`, `rfind_byte2` match `Iterator::position`/`rposition`.
-- `proof_tape_indexer_memory_safe_and_bounded`: `index_into_tape` and `TapeWriter` raw-pointer arena writes have zero UB, zero panics, and all `SegmentEntry`/`FieldSpan` bounds hold universally.
-- `proof_parse_header_bounded`, `proof_field_path_parse_safe`, `proof_escape_unescape_roundtrip`, `proof_split_messages_in_bounds`.
+1. `proof_field_span_bitpacking_bijective`: Lossless 32-bit `len_and_flags` bit-packing across the entire `u32` domain.
+2. `proof_delimiters_detect_sound`: Zero panics / OOB reads and exact `MSH-1`/`MSH-2` postconditions.
+3. `proof_decode_bytes_cp1252_sound`: Pure-Rust Windows-1252 / UTF-8 decoder never panics and always produces valid UTF-8.
+4. `proof_byte_search_matches_spec`: Zero-dep SIMD/SWAR `find_byte`, `find_byte2`, `rfind_byte2` match `Iterator::position`/`rposition`.
+5. `proof_tape_indexer_memory_safe_and_bounded`: `index_into_tape` and `TapeWriter` raw-pointer arena writes have zero UB, zero panics, and all `SegmentEntry`/`FieldSpan` bounds hold universally.
+6. `proof_parse_header_bounded`: `parse_header` never panics and every returned header field slice lies strictly within `input`.
+7. `proof_field_path_parse_safe`: `FieldPath::parse` never panics (including on integer overflow) and rejects 0-based component/subcomponent indices.
+8. `proof_escape_unescape_roundtrip`: `escape` followed by `unescape` is the exact identity on arbitrary ASCII strings.
+9. `proof_split_messages_in_bounds`: `split_messages` never panics and every emitted message slice is non-empty and in-bounds.
+10. `proof_delimiters_ascii_and_strict_distinct`: `Delimiters::detect` always yields printable non-whitespace ASCII (`0x21..=0x7E`), rejects non-ASCII/NUL/control bytes, and in `ParseMode::Strict` enforces pairwise distinct non-alphanumeric delimiters.
+11. `proof_unescape_utf8_safe_and_bounded_sp`: `escape::unescape` never panics on UTF-8 char boundaries (even with arbitrary/non-ASCII `Delimiters`), never desynchronizes on odd literal backslashes before `\F\`, and strictly bounds output expansion against `\.spN\` memory-amplification DoS.
+12. `proof_escape_preserves_non_ascii`: `escape::escape` never corrupts multi-byte UTF-8 characters even when a delimiter byte is `0`.
+13. `proof_segment_id_no_prefix_collision`: 4-byte segment IDs such as `MSHX` never collide with 3-byte `MSH` in segment lookups or `MSH-1`/`MSH-2` verbatim field handling.
 
 ```bash
 cargo kani -p hl7hippo-core
 ```
 
-## 2. Lean 4 — Unbounded Mathematical & Bitvector Proofs (Zero `sorry`)
+---
+
+## 2. Lean 4 — Unbounded Mathematical & Bitvector Proofs (9 Theorems, Zero `sorry`)
 Location: [`formal/lean/`](lean/)
 
 Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero `sorry`):
-- [`Hl7Hippo/SimdBitmask.lean`](lean/Hl7Hippo/SimdBitmask.lean):
-  - `neon_movemask_byte_exact` (`bv_decide`): Exactness of the 3-stage ARM64 NEON `vpaddq_u8` movemask reduction.
-  - `nibble_lut_exact` (`bv_decide`): Zero false positives & zero false negatives of the 4-bit `vqtbl1q_u8`/`vpshufb` nibble LUT across all $2^{40}$ byte quintuples.
-  - `field_span_packing_exact` (`bv_decide`): Bijectivity of 32-bit `FieldSpan` flag packing.
-  - `escape_span_mask_exact` (`bv_decide`): Exactness of the 64-bit `((1 << bit) - 1) & (!0 << cursor)` escape range mask.
-- [`Hl7Hippo/TapeSoundness.lean`](lean/Hl7Hippo/TapeSoundness.lean):
-  - `indexTape_sound`: Unbounded inductive proof (for all $N \in \mathbb{N}$) of termination, totality, and strict slice/field bounds.
-- [`Hl7Hippo/EscapeRoundTrip.lean`](lean/Hl7Hippo/EscapeRoundTrip.lean):
-  - `unescape_escape_id`: Unbounded structural induction proof that `unescape d (escape d s) = s` for every finite byte list `s`.
+- [`Hl7Hippo/SimdBitmask.lean`](lean/Hl7Hippo/SimdBitmask.lean) (5 `bv_decide` theorems):
+  1. `neon_movemask_byte_exact`: Exactness of the 3-stage ARM64 NEON `vpaddq_u8` movemask reduction.
+  2. `nibble_lut_exact`: Zero false positives & zero false negatives of the 4-bit `vqtbl1q_u8`/`vpshufb` nibble LUT across all $2^{40}$ byte quintuples.
+  3. `field_span_packing_exact`: Bijectivity of 32-bit `FieldSpan` flag packing.
+  4. `escape_span_mask_exact`: Exactness of the 64-bit `((1 << bit) - 1) & (!0 << cursor)` escape range mask.
+  5. `ascii_delim_never_splits_utf8`: Every printable ASCII delimiter byte (`0x21#8 ≤ b ∧ b ≤ 0x7E#8`) has bit 7 cleared (`(b &&& 0x80#8) = 0#8`), proving strict disjointness from all UTF-8 multi-byte lead (`≥ 0xC0`) and continuation (`0x80..0xBF`) bytes.
+- [`Hl7Hippo/TapeSoundness.lean`](lean/Hl7Hippo/TapeSoundness.lean) (2 theorems):
+  6. `indexTape_sound`: Unbounded inductive proof (for all $N \in \mathbb{N}$) of termination, totality, and strict slice/field bounds.
+  7. `v27_truncation_msh2_preserves_field_count`: HL7 v2.7+ 5-character `MSH-2` (`^~\&#`) preserves exact field indexing without shifting `MSH-3..MSH-12` by +1.
+- [`Hl7Hippo/EscapeRoundTrip.lean`](lean/Hl7Hippo/EscapeRoundTrip.lean) (2 theorems):
+  8. `unescape_escape_id`: Unbounded structural induction proof that `unescape d (escape d s) = s` for every finite byte list `s`.
+  9. `unescape_no_desync_after_literal_esc`: Proves that an unrecognized literal escape character before a valid escape sequence (such as `\F\`) never desynchronizes parity (`unescape d (d.esc :: b :: d.esc :: 0x46 :: d.esc :: tail) = d.esc :: b :: d.field :: unescape d tail`).
 
 ```bash
 cd formal/lean && lake build
 ```
 
-## 3. CBMC — C99 FFI ABI & Buffer-Contract Verification
+---
+
+## 3. CBMC — C99 FFI ABI & Buffer-Contract Verification (5 Checks + ABI Assertions)
 Location: [`formal/cbmc/verify_ffi_contracts.c`](cbmc/verify_ffi_contracts.c)
 
 Verifies [`crates/hl7hippo-ffi/include/hl7hippo.h`](../crates/hl7hippo-ffi/include/hl7hippo.h) with `--bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check --memory-leak-check`:
-- Exact `#[repr(C)]` struct sizes & field offsets (`Hl7FlatTapeHeader` 24 B, `Hl7FlatSegment` 24 B, `Hl7FlatField` 12 B, `Hl7Span` 8 B).
-- Null-pointer safety, buffer overflow prevention, and exact required-size return contracts (`copy_bytes_to_out`, `hl7_parse_to_flat_tape_u32`).
-- Zero 64-bit integer overflow in flat-tape byte/word sizing up to the 1 GiB HL7 limit.
-- Disjointness of all `HL7_FIELD_*` bitflags.
+- Compile-time `_Static_assert` verification of exact `#[repr(C)]` struct sizes & field offsets (`Hl7FlatTapeHeader` 24 B, `Hl7FlatSegment` 24 B, `Hl7FlatField` 12 B, `Hl7Span` 8 B).
+- `verify_copy_bytes_contract`: Null-pointer safety, buffer overflow prevention, and exact required-size return contract (`copy_bytes_to_out`).
+- `verify_flat_tape_no_overflow_up_to_1gib`: Zero 64-bit integer overflow in flat-tape byte/word sizing up to the 1 GiB HL7 limit.
+- `verify_flat_tape_writer_bounds`: Exact header/segment/field word bounds for `hl7_parse_to_flat_tape_u32`.
+- `verify_field_flag_bitmask_disjoint`: Pairwise disjointness of all `HL7_FIELD_*` bitflags.
+- `verify_delim_ascii_printable_and_distinct`: Verifies the C99 `Hl7FlatTapeHeader.delimiters` contract (`0x21..=0x7E` printable ASCII, `delim_len ∈ {5, 6}`, pairwise distinctness).
 
 ```bash
 cbmc --bounds-check --pointer-check --signed-overflow-check \

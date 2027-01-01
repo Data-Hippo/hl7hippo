@@ -180,18 +180,22 @@ pub(crate) struct TapeView<'a, 't> {
 
 impl<'a, 't> TapeView<'a, 't> {
     #[inline(always)]
-    pub(crate) fn segment_by_id_u32(
+    pub(crate) fn segment_by_id_bytes(
         &self,
+        id_bytes: &[u8],
         target: u32,
         occurrence: usize,
     ) -> Option<&'t SegmentEntry> {
         let mut rem = occurrence;
         for entry in &self.tape.segments {
             if entry.id_u32 == target {
-                if rem == 0 {
-                    return Some(entry);
+                let f0 = self.tape.fields[entry.first_field as usize];
+                if &self.raw[f0.start as usize..f0.end()] == id_bytes {
+                    if rem == 0 {
+                        return Some(entry);
+                    }
+                    rem -= 1;
                 }
-                rem -= 1;
             }
         }
         None
@@ -207,7 +211,11 @@ impl<'a, 't> TapeView<'a, 't> {
 
     #[inline]
     pub(crate) fn query_path(&self, path: &FieldPath) -> Option<std::borrow::Cow<'a, str>> {
-        let seg = self.segment_by_id_u32(path.seg_id_u32, path.seg_occurrence)?;
+        let seg = self.segment_by_id_bytes(
+            path.seg_id_bytes(),
+            path.seg_id_u32,
+            path.seg_occurrence,
+        )?;
         let span = self.field_span(seg, path.field)?;
         let raw = &self.raw[span.start as usize..span.end()];
 
@@ -1043,16 +1051,19 @@ pub unsafe extern "C" fn hl7_message_find_segment(
     if msg.is_null() || seg_id_ptr.is_null() {
         return HL7_ERR_NULL_PTR;
     }
-    let (_, tape, _) = unsafe { (*msg).parts() };
+    let (raw, tape, _) = unsafe { (*msg).parts() };
     let id_slice = unsafe { slice::from_raw_parts(seg_id_ptr as *const u8, seg_id_len) };
     let target = SegmentEntry::pack_id_slice(id_slice);
     let mut rem = occurrence;
     for (idx, seg) in tape.segments.iter().enumerate() {
         if seg.id_u32 == target {
-            if rem == 0 {
-                return idx as i32;
+            let f0 = tape.fields[seg.first_field as usize];
+            if &raw[f0.start as usize..f0.end()] == id_slice {
+                if rem == 0 {
+                    return idx as i32;
+                }
+                rem -= 1;
             }
-            rem -= 1;
         }
     }
     HL7_ERR_NOT_FOUND
