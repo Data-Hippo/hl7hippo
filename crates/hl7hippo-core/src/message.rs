@@ -69,6 +69,11 @@ impl<'a, 't> Message<'a, 't> {
     }
 
     #[inline(always)]
+    pub(crate) fn tape(&self) -> &'t Tape {
+        self.tape
+    }
+
+    #[inline(always)]
     pub fn delimiters(&self) -> Delimiters {
         self.tape.delimiters
     }

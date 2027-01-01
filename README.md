@@ -26,6 +26,7 @@ Healthcare data pipelines still spend enormous CPU and memory parsing decades-ol
 - **0.0 heap allocations per message** in steady state via a flat, cache-friendly reusable `u32` tape (`FieldSpan` 8B, `SegmentEntry` 20B) — vs **299–9,581 allocs/msg** in peer Rust parsers.
 - **25 ns/msg (`40.8M msg/s`)** single-core `MSH`-only header routing via `parse_header` and `HeaderRouter` (zero allocations, zero body scan).
 - **Bidirectional HL7 v2 ↔ FHIR R4 (4.0.1) & R5 (5.0.0)** streaming directly from the tape to JSON / Bulk NDJSON without an intermediate DOM — **1.49M msg/s** parallel Bulk FHIR export, plus a zero-DOM streaming FHIR validator (**76× faster** than `fhir.resources` in Python, **104×** in Rust).
+- **Zero-dependency, formally verified HIPAA 45 CFR § 164.514(b)(2) Safe Harbor De-Identification** (`redact_safe_harbor_into` / `batch_safe_harbor` / `hl7_message_redact_safe_harbor`): **2,062 MiB/s single-core (3.12M msg/s, 0.0 allocs/msg)** and **3,742 MiB/s 16-core (5.66M msg/s)** with exact 17-ZIP3 zeroing, age > 89 suppression, and zero-alloc SipHash-2-4 longitudinal pseudonymization ([`docs/safe-harbor.md`](docs/safe-harbor.md)).
 - **Zero-copy Apache Arrow PyCapsule** (`__arrow_c_schema__`, `__arrow_c_array__`, `__arrow_c_stream__`): extract **100,000 mixed HL7 messages (66.1 MiB)** into an Arrow `RecordBatch` in **2.14 ms** (Rust), a multi-column **Polars `DataFrame` in 8.13 ms** (Python), or **Zstd Parquet on disk in 21.6 ms** (Rust) / **29.2 ms** (Python).
 
 ---
@@ -215,8 +216,9 @@ print(msg.get("ZZZ.1"))                                     # None
 # Generate an HL7 v2 ACK (AA, AE, AR, CA, CE, CR)
 ack_bytes = msg.ack("AA", "Accepted")
 
-# De-identify / redact PHI fields (segment_id, 1-based field index)
+# De-identify / redact specific fields OR apply full HIPAA 45 CFR § 164.514(b)(2) Safe Harbor
 redacted_bytes = msg.redact([("PID", 5), ("PID", 7)], replacement="REDACTED")
+safe_bytes, audit = hl7hippo.safe_harbor_with_audit(raw, reference_year=2026)
 ```
 
 ### 2. Streaming MLLP Framing & Sub-100ns Header Routing
@@ -403,11 +405,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Correctness & Standards Verification
 
-Speed means nothing without clinical accuracy. `hl7hippo` is verified by **42 Rust tests** (0 warnings), **92 Python integration, differential & bug-immunity tests**, and a **3-layer formal verification suite** enforced on every commit:
+Speed means nothing without clinical accuracy. `hl7hippo` is verified by **52 Rust tests** (0 warnings), **98 Python integration, differential, Safe Harbor & bug-immunity tests**, and a **3-layer formal verification suite** enforced on every commit:
 
-- **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`docs/bug-immunity.md`](docs/bug-immunity.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
-  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): **13 bounded model-checking proofs** directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect` (printable ASCII & `Strict` distinctness), `decode_bytes`, `FieldPath::parse`, `escape`/`unescape` (UTF-8 safety, non-desync, bounded `\.spN\`), `MSHX` prefix non-collision, `find_byte*`, and `split_messages`.
-  - **Lean 4** ([`formal/lean/`](formal/lean/)): **9 machine-checked theorems with 0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, 64-bit escape span masking, and ASCII delimiter UTF-8 disjointness, plus unbounded inductive proofs for tape soundness, HL7 v2.7 5-char `MSH-2` field-count preservation, escape/unescape round-trip, and non-desync after literal escape characters across all finite lengths $N \in \mathbb{N}$.
+- **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`docs/bug-immunity.md`](docs/bug-immunity.md) + [`docs/safe-harbor.md`](docs/safe-harbor.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
+  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): **16 bounded model-checking proofs** directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect` (printable ASCII & `Strict` distinctness), `decode_bytes`, `FieldPath::parse`, `escape`/`unescape` (UTF-8 safety, non-desync, bounded `\.spN\`), `MSHX` prefix non-collision, `find_byte*`, `split_messages`, and HIPAA Safe Harbor (`proof_safe_harbor_zip3_restricted_exact`, `proof_safe_harbor_date_year_only_and_age89`, `proof_safe_harbor_classify_total_and_clinical_safe`).
+  - **Lean 4** ([`formal/lean/`](formal/lean/)): **17 flagship machine-checked theorems with 0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, 64-bit escape span masking, and ASCII delimiter UTF-8 disjointness; unbounded inductive proofs for tape soundness, HL7 v2.7 5-char `MSH-2` field-count preservation, escape/unescape round-trip, and non-desync after literal escape characters; typed HL7 v2 segment round-trip & field-count preservation (`TypedHl7.lean`); and **6 HIPAA Safe Harbor theorems** (`SafeHarbor.lean`: `safeHarbor_non_interference`, `safeHarbor_zero_direct_phi_leak`, `safeHarbor_preserves_clinical_fields`, `safeHarbor_idempotent`, `safeHarbor_date_length_le_4_and_age89`, `safeHarbor_zip3_restricted_all_zeroed`).
   - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): Bounded model checking on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, zero 64-bit overflow up to the 1 GiB HL7 limit, and C99 ASCII printable/distinct delimiter contracts.
 - **Peer Bug-Immunity Regression Suites (`crates/hl7hippo-core/tests/peer_bug_immunity.rs` & `tests/test_peer_bug_immunity.py`)**: Executable Rust and Python regression suites reproducing every crash, DoS, silent corruption, and hospital-feed edge case catalogued in [`docs/bug-immunity.md`](docs/bug-immunity.md).
 
@@ -426,7 +428,7 @@ Speed means nothing without clinical accuracy. `hl7hippo` is verified by **42 Ru
 # 1. Run full Rust test suite (all crates + zero-allocation verification)
 cargo test --workspace
 
-# 2. Build & install release Python wheel, then run all 92 Python + differential + bug-immunity tests
+# 2. Build & install release Python wheel, then run all 98 Python + differential + Safe Harbor + bug-immunity tests
 maturin develop --release
 .venv/bin/pytest -v tests/
 

@@ -7,7 +7,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use hl7hippo_core::{FieldPath, Parser, parse_header};
+use hl7hippo_core::{
+    FieldPath, Parser, SafeHarborConfig, parse_header, redact_safe_harbor_into,
+};
 
 struct CountingAlloc;
 
@@ -108,5 +110,33 @@ fn zero_alloc_steady_state_parse_query_and_header() {
     assert_eq!(
         parse_allocs, 0,
         "steady-state Parser::parse + query_path must perform strictly 0 heap allocations"
+    );
+
+    // 3. Steady-state HIPAA Safe Harbor de-identification (`redact_safe_harbor_into`)
+    //    must perform strictly 0 heap allocations (both standard and keyed pseudonymization).
+    let cfg_default = SafeHarborConfig::default();
+    let cfg_pseudo = SafeHarborConfig::default().with_pseudonym_key(*b"0123456789abcdef");
+    let mut sh_out = Vec::with_capacity(2048);
+
+    // Warm up output buffer.
+    {
+        let msg = parser.parse(adt).unwrap();
+        let _ = redact_safe_harbor_into(&msg, &cfg_default, &mut sh_out);
+        let _ = redact_safe_harbor_into(&msg, &cfg_pseudo, &mut sh_out);
+    }
+
+    let sh_allocs = count_allocs(|| {
+        for _ in 0..500 {
+            let msg = parser.parse(adt).unwrap();
+            let a1 = redact_safe_harbor_into(&msg, &cfg_default, &mut sh_out);
+            assert!(a1.fields_redacted > 0);
+            assert_eq!(a1.zips_generalized, 1);
+            let a2 = redact_safe_harbor_into(&msg, &cfg_pseudo, &mut sh_out);
+            assert!(a2.fields_pseudonymized > 0);
+        }
+    });
+    assert_eq!(
+        sh_allocs, 0,
+        "steady-state redact_safe_harbor_into must perform strictly 0 heap allocations"
     );
 }

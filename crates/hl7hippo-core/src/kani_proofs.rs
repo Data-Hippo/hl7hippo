@@ -14,6 +14,10 @@ use crate::delimiters::{Delimiters, ParseMode};
 use crate::escape;
 use crate::message::{Message, decode_bytes, parse_header};
 use crate::path::FieldPath;
+use crate::safe_harbor::{
+    PhiAction, Zip3Result, classify_hipaa_field, generalize_hl7_date, generalize_hl7_zip3,
+    is_restricted_hipaa_zip3,
+};
 use crate::simd::{find_byte, find_byte2, rfind_byte2};
 use crate::tape::{FieldSpan, LEN_MASK, Tape, index_into_tape};
 
@@ -390,4 +394,142 @@ fn proof_segment_id_no_prefix_collision() {
     let path_str = std::str::from_utf8(&path_bytes).unwrap();
     let path = FieldPath::parse(path_str).unwrap();
     assert_eq!(msg.query_path_raw_bytes(&path), Some(&b"a"[..]));
+}
+
+/// 14. Proves `is_restricted_hipaa_zip3` matches the exact 17 federal restricted
+/// low-population 3-digit ZIP codes under 45 CFR § 164.514(b)(2)(i)(B) and that
+/// `generalize_hl7_zip3` NEVER emits a restricted ZIP3 as `Zip3Result::Safe`.
+#[kani::proof]
+#[kani::unwind(11)]
+fn proof_safe_harbor_zip3_restricted_exact() {
+    let z: [u8; 3] = kani::any();
+    let expected = z == *b"036"
+        || z == *b"059"
+        || z == *b"063"
+        || z == *b"102"
+        || z == *b"203"
+        || z == *b"556"
+        || z == *b"692"
+        || z == *b"790"
+        || z == *b"821"
+        || z == *b"823"
+        || z == *b"830"
+        || z == *b"831"
+        || z == *b"878"
+        || z == *b"879"
+        || z == *b"884"
+        || z == *b"890"
+        || z == *b"893";
+    assert_eq!(is_restricted_hipaa_zip3(z), expected);
+
+    // For any 5-digit postal code in component 5 of an XAD field (`^^^^<z0><z1><z2><d3><d4>`),
+    // restricted prefixes are ALWAYS zeroed and Safe results are NEVER restricted.
+    let d3: u8 = kani::any();
+    let d4: u8 = kani::any();
+    let xad = [b'^', b'^', b'^', b'^', z[0], z[1], z[2], d3, d4];
+    match generalize_hl7_zip3(&xad, b'^', b'~') {
+        Zip3Result::Safe(out_z) => {
+            assert!(out_z == z);
+            assert!(out_z[0].is_ascii_digit() && out_z[1].is_ascii_digit() && out_z[2].is_ascii_digit());
+            assert!(!is_restricted_hipaa_zip3(out_z));
+        }
+        Zip3Result::RestrictedZeroed => {
+            assert!(expected);
+        }
+        Zip3Result::Missing => {
+            assert!(!(z[0].is_ascii_digit() && z[1].is_ascii_digit() && z[2].is_ascii_digit()));
+        }
+    }
+}
+
+/// 15. Proves `generalize_hl7_date` NEVER leaks month/day/time/timezone bytes and
+/// ALWAYS suppresses birth dates where age > 89 (`reference_year - birth_year > 89`).
+#[kani::proof]
+fn proof_safe_harbor_date_year_only_and_age89() {
+    let b1: [u8; 14] = kani::any();
+    let mut b2: [u8; 14] = kani::any();
+    let len1: usize = kani::any();
+    let len2: usize = kani::any();
+    kani::assume(len1 <= 14);
+    kani::assume(len2 <= 14);
+
+    let ref_year: u16 = kani::any();
+    let is_birth: bool = kani::any();
+    let suppress_89: bool = kani::any();
+
+    let res = generalize_hl7_date(&b1[..len1], ref_year, is_birth, suppress_89);
+    if let Some(y) = res {
+        assert!(len1 >= 4);
+        assert!(y == [b1[0], b1[1], b1[2], b1[3]]);
+        assert!(
+            y[0].is_ascii_digit()
+                && y[1].is_ascii_digit()
+                && y[2].is_ascii_digit()
+                && y[3].is_ascii_digit()
+        );
+        let year = ((y[0] - b'0') as i32) * 1000
+            + ((y[1] - b'0') as i32) * 100
+            + ((y[2] - b'0') as i32) * 10
+            + ((y[3] - b'0') as i32);
+        if is_birth && suppress_89 {
+            assert!((ref_year as i32) - year <= 89);
+        }
+    } else if len1 >= 4
+        && b1[0].is_ascii_digit()
+        && b1[1].is_ascii_digit()
+        && b1[2].is_ascii_digit()
+        && b1[3].is_ascii_digit()
+    {
+        let year = ((b1[0] - b'0') as i32) * 1000
+            + ((b1[1] - b'0') as i32) * 100
+            + ((b1[2] - b'0') as i32) * 10
+            + ((b1[3] - b'0') as i32);
+        assert!(is_birth && suppress_89 && (ref_year as i32) - year > 89);
+    }
+
+    // Non-interference on trailing month/day/time/tz bytes:
+    if len1 >= 4 && len2 >= 4 {
+        b2[0] = b1[0];
+        b2[1] = b1[1];
+        b2[2] = b1[2];
+        b2[3] = b1[3];
+        assert_eq!(
+            generalize_hl7_date(&b1[..len1], ref_year, is_birth, suppress_89),
+            generalize_hl7_date(&b2[..len2], ref_year, is_birth, suppress_89)
+        );
+    }
+}
+
+/// 16. Proves `classify_hipaa_field` is total (zero panics on any 3-byte segment ID and
+/// any field index), ALWAYS preserves clinical non-PHI fields (`MSH-1/2/9/11/12`, `PID-8`,
+/// `OBX-2/3/6/7/8`, `DG1-3`), and ALWAYS redacts direct PHI (`PID-5/19`, `NK1-2`, `GT1-12`).
+#[kani::proof]
+fn proof_safe_harbor_classify_total_and_clinical_safe() {
+    let seg: [u8; 3] = kani::any();
+    let field: usize = kani::any();
+    let _ = classify_hipaa_field(&seg, field);
+
+    // Non-3-byte segment IDs never match standard HIPAA rules (e.g. MSHX).
+    let seg4: [u8; 4] = kani::any();
+    assert_eq!(classify_hipaa_field(&seg4, field).1, PhiAction::Keep);
+
+    // Clinical & structural non-PHI fields are ALWAYS Keep:
+    assert_eq!(classify_hipaa_field(b"MSH", 1).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"MSH", 2).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"MSH", 9).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"MSH", 11).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"MSH", 12).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"PID", 8).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"OBX", 2).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"OBX", 3).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"OBX", 6).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"OBX", 7).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"OBX", 8).1, PhiAction::Keep);
+    assert_eq!(classify_hipaa_field(b"DG1", 3).1, PhiAction::Keep);
+
+    // Direct PHI identifiers are ALWAYS Redact:
+    assert_eq!(classify_hipaa_field(b"PID", 5).1, PhiAction::Redact);
+    assert_eq!(classify_hipaa_field(b"PID", 19).1, PhiAction::Redact);
+    assert_eq!(classify_hipaa_field(b"NK1", 2).1, PhiAction::Redact);
+    assert_eq!(classify_hipaa_field(b"GT1", 12).1, PhiAction::Redact);
 }

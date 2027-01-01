@@ -4,10 +4,14 @@
 //! with streaming MLLP routing and zero-copy Apache Arrow / Parquet support.
 
 pub use hl7hippo_core as core;
+pub use hl7hippo_core::safe_harbor;
 pub use hl7hippo_core::{
-    AckCode, Component, Delimiters, Field, FieldPath, Header, Message, MessageBuilder,
-    OwnedMessage, ParseError, ParseMode, Parser, Repetition, Segment, SubComponent, Tape,
-    escape_hl7, extract_columns, generate_ack, parse, parse_header, simd_backend_name,
+    AckCode, Component, Delimiters, Field, FieldPath, Header, HipaaCategory, Message,
+    MessageBuilder, OwnedMessage, ParseError, ParseMode, Parser, PhiAction, Repetition,
+    SafeHarborAudit, SafeHarborConfig, Segment, SubComponent, Tape, Zip3Result,
+    batch_redact_safe_harbor, classify_hipaa_field, escape_hl7, extract_columns, generate_ack,
+    generalize_hl7_date, generalize_hl7_zip3, is_restricted_hipaa_zip3, parse, parse_header,
+    pseudonymize_bytes, redact_safe_harbor, redact_safe_harbor_into, simd_backend_name,
     split_messages, unescape_hl7,
 };
 

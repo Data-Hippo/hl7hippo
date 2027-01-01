@@ -1,12 +1,12 @@
 # Formal Verification Suite for `hl7hippo`
 
-`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **13 AWS Kani harnesses**, **9 Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
+`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **16 AWS Kani harnesses**, **17 flagship Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
 
-For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md).
+For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md). For the HIPAA 45 CFR § 164.514(b)(2) Safe Harbor de-identification engine and its formal proofs, see [`docs/safe-harbor.md`](../docs/safe-harbor.md).
 
 ---
 
-## 1. AWS Kani — Bounded Model Checking on Production Rust Code (13 Proofs)
+## 1. AWS Kani — Bounded Model Checking on Production Rust Code (16 Proofs)
 Location: [`crates/hl7hippo-core/src/kani_proofs.rs`](../crates/hl7hippo-core/src/kani_proofs.rs)
 
 Exhaustively verifies (via SAT/SMT symbolic execution over `kani::any()`) directly on the compiled Rust MIR:
@@ -23,6 +23,9 @@ Exhaustively verifies (via SAT/SMT symbolic execution over `kani::any()`) direct
 11. `proof_unescape_utf8_safe_and_bounded_sp`: `escape::unescape` never panics on UTF-8 char boundaries (even with arbitrary/non-ASCII `Delimiters`), never desynchronizes on odd literal backslashes before `\F\`, and strictly bounds output expansion against `\.spN\` memory-amplification DoS.
 12. `proof_escape_preserves_non_ascii`: `escape::escape` never corrupts multi-byte UTF-8 characters even when a delimiter byte is `0`.
 13. `proof_segment_id_no_prefix_collision`: 4-byte segment IDs such as `MSHX` never collide with 3-byte `MSH` in segment lookups or `MSH-1`/`MSH-2` verbatim field handling.
+14. `proof_safe_harbor_zip3_restricted_exact`: `is_restricted_hipaa_zip3` matches the exact 17 federal restricted low-population 3-digit ZIP codes under 45 CFR § 164.514(b)(2)(i)(B) and `generalize_hl7_zip3` never emits a restricted ZIP3 as `Zip3Result::Safe`.
+15. `proof_safe_harbor_date_year_only_and_age89`: `generalize_hl7_date` never leaks month/day/time/timezone bytes (non-interference on trailing bytes) and always suppresses birth dates where age > 89 (`reference_year - birth_year > 89`).
+16. `proof_safe_harbor_classify_total_and_clinical_safe`: `classify_hipaa_field` is total (zero panics on any segment ID/field index), always preserves clinical non-PHI fields (`MSH-1/2/9/11/12`, `PID-8`, `OBX-2/3/6/7/8`, `DG1-3`), and always redacts direct PHI (`PID-5/19`, `NK1-2`, `GT1-12`).
 
 ```bash
 cargo kani -p hl7hippo-core
@@ -30,7 +33,7 @@ cargo kani -p hl7hippo-core
 
 ---
 
-## 2. Lean 4 — Unbounded Mathematical & Bitvector Proofs (9 Theorems, Zero `sorry`)
+## 2. Lean 4 — Unbounded Mathematical, Typed-HL7 & Safe Harbor Proofs (17 Flagship Theorems, Zero `sorry`)
 Location: [`formal/lean/`](lean/)
 
 Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero `sorry`):
@@ -46,6 +49,16 @@ Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero
 - [`Hl7Hippo/EscapeRoundTrip.lean`](lean/Hl7Hippo/EscapeRoundTrip.lean) (2 theorems):
   8. `unescape_escape_id`: Unbounded structural induction proof that `unescape d (escape d s) = s` for every finite byte list `s`.
   9. `unescape_no_desync_after_literal_esc`: Proves that an unrecognized literal escape character before a valid escape sequence (such as `\F\`) never desynchronizes parity (`unescape d (d.esc :: b :: d.esc :: 0x46 :: d.esc :: tail) = d.esc :: b :: d.field :: unescape d tail`).
+- [`Hl7Hippo/TypedHl7.lean`](lean/Hl7Hippo/TypedHl7.lean) (`namespace Hl7Hippo.Typed`, 2 flagship theorems + delimiter validity proofs):
+  10. `segmentKind_roundtrip_standard`: Every standard 3-byte HL7 v2 segment kind (`MSH`, `EVN`, `PID`, `PD1`, `NK1`, `PV1`, `PV2`, `ORC`, `OBR`, `OBX`, `NTE`, `AL1`, `DG1`, `IN1`, `IN2`, `GT1`, `MRG`, `TXA`, `SCH`) satisfies `SegmentKind.ofTag k.toTag = k`.
+  11. `typedSegment_preserves_field_count`: Mapping any field-level transformation over a `TypedMessage` strictly preserves segment count, every segment's `SegmentKind`, and every segment's field count.
+- [`Hl7Hippo/SafeHarbor.lean`](lean/Hl7Hippo/SafeHarbor.lean) (`namespace Hl7Hippo.SafeHarbor`, 6 flagship HIPAA 45 CFR § 164.514(b)(2) theorems):
+  12. `safeHarbor_non_interference`: Any two clinically equivalent messages (`ClinicalEquiv refYear m1 m2`) with arbitrary, unconstrained direct PHI produce byte-for-byte identical `redactSafeHarbor` output (zero bits of direct PHI can leak).
+  13. `safeHarbor_zero_direct_phi_leak`: Every field classified as `.redact` is unconditionally replaced with `marker` in the de-identified output.
+  14. `safeHarbor_preserves_clinical_fields`: Every field classified as `.keep` (clinical labs, ICD-10 diagnoses, sex, structural headers) is byte-for-byte identical before and after `redactSafeHarbor`.
+  15. `safeHarbor_idempotent`: `redactSafeHarbor marker refYear (redactSafeHarbor marker refYear msg) = redactSafeHarbor marker refYear msg`.
+  16. `safeHarbor_date_length_le_4_and_age89`: Every generalized date has length `≤ 4` (month/day/time/tz never survive), and birth dates with `refYear > year + 89` are suppressed to `[]`.
+  17. `safeHarbor_zip3_restricted_all_zeroed`: All 17 federal restricted low-population 3-digit ZIP prefixes (with arbitrary 5-digit or ZIP+4 suffixes) map to `"000"`, and every `safeHarborZip3` output has exact length `3`.
 
 ```bash
 cd formal/lean && lake build

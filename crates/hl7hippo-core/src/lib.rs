@@ -6,6 +6,7 @@ pub mod delimiters;
 pub mod escape;
 pub mod message;
 pub mod path;
+pub mod safe_harbor;
 pub mod simd;
 pub mod tape;
 
@@ -23,6 +24,13 @@ pub use message::{
     decode_bytes, parse, parse_header,
 };
 pub use path::FieldPath;
+#[cfg(feature = "parallel")]
+pub use safe_harbor::batch_redact_safe_harbor;
+pub use safe_harbor::{
+    HipaaCategory, PhiAction, SafeHarborAudit, SafeHarborConfig, Zip3Result, classify_hipaa_field,
+    generalize_hl7_date, generalize_hl7_zip3, is_restricted_hipaa_zip3, pseudonymize_bytes,
+    redact_safe_harbor, redact_safe_harbor_into,
+};
 pub use simd::simd_backend_name;
 pub use tape::{FieldSpan, Parser, SegmentEntry, Tape};
 

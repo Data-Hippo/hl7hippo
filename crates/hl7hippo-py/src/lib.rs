@@ -15,8 +15,9 @@ use pyo3::types::{PyBytes, PyCapsule, PyDict, PyList, PyString, PyTuple};
 use hl7hippo_arrow::{ColumnSpec, archive_to_parquet, extract_to_record_batch, write_parquet};
 use hl7hippo_core::tape::index_into_tape;
 use hl7hippo_core::{
-    AckCode, FieldPath, Message, MessageBuilder, ParseMode, Parser, Tape, generate_ack,
-    parse_header, simd_backend_name, split_messages,
+    AckCode, FieldPath, Message, MessageBuilder, ParseMode, Parser, SafeHarborAudit,
+    SafeHarborConfig, Tape, batch_redact_safe_harbor, generate_ack, parse_header,
+    redact_safe_harbor_into, simd_backend_name, split_messages,
 };
 use hl7hippo_fhir::{
     FhirVersion, batch_v2_to_fhir_ndjson, fhir_json_to_hl7_v2, to_fhir_bundle_json,
@@ -27,6 +28,56 @@ use hl7hippo_mllp::{HeaderRouter, MllpStreamDecoder, RouteRule, frame};
 thread_local! {
     static TLS_TAPE: RefCell<Tape> = RefCell::new(Tape::with_capacity(64, 512));
     static TLS_FHIR_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(8192));
+    static TLS_SH_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_safe_harbor_config(
+    replacement: &str,
+    reference_year: u16,
+    suppress_age_over_89: bool,
+    preserve_year_only: bool,
+    preserve_zip3: bool,
+    redact_obx_narrative: bool,
+    redact_nte: bool,
+    pseudonym_key: Option<&[u8]>,
+) -> PyResult<SafeHarborConfig> {
+    let key = match pseudonym_key {
+        Some(b) => {
+            let arr: [u8; 16] = b.try_into().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "`pseudonym_key` must be exactly 16 bytes (got {} bytes)",
+                    b.len()
+                ))
+            })?;
+            Some(arr)
+        }
+        None => None,
+    };
+    Ok(SafeHarborConfig {
+        replacement: replacement.to_string(),
+        reference_year,
+        suppress_age_over_89,
+        preserve_year_only,
+        preserve_zip3,
+        redact_empty_fields: false,
+        redact_obx_narrative,
+        redact_nte,
+        pseudonym_key: key,
+        custom_rules: Vec::new(),
+    })
+}
+
+fn audit_to_pydict<'py>(py: Python<'py>, audit: SafeHarborAudit) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("fields_redacted", audit.fields_redacted)?;
+    d.set_item("dates_generalized", audit.dates_generalized)?;
+    d.set_item("ages_over_89_suppressed", audit.ages_over_89_suppressed)?;
+    d.set_item("zips_generalized", audit.zips_generalized)?;
+    d.set_item("restricted_zips_zeroed", audit.restricted_zips_zeroed)?;
+    d.set_item("fields_pseudonymized", audit.fields_pseudonymized)?;
+    d.set_item("fields_preserved", audit.fields_preserved)?;
+    Ok(d)
 }
 
 enum RawBacking {
@@ -259,6 +310,48 @@ impl PyMessage {
             builder.redact_field(&seg, field, replacement);
         }
         PyBytes::new(py, &builder.to_hl7_bytes())
+    }
+
+    /// De-identify this message according to HIPAA 45 CFR § 164.514(b)(2) Safe Harbor rules.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        replacement = "[REDACTED]",
+        reference_year = 2026,
+        suppress_age_over_89 = true,
+        preserve_year_only = true,
+        preserve_zip3 = true,
+        redact_obx_narrative = false,
+        redact_nte = true,
+        pseudonym_key = None,
+    ))]
+    pub fn safe_harbor<'py>(
+        &self,
+        py: Python<'py>,
+        replacement: &str,
+        reference_year: u16,
+        suppress_age_over_89: bool,
+        preserve_year_only: bool,
+        preserve_zip3: bool,
+        redact_obx_narrative: bool,
+        redact_nte: bool,
+        pseudonym_key: Option<&[u8]>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let cfg = build_safe_harbor_config(
+            replacement,
+            reference_year,
+            suppress_age_over_89,
+            preserve_year_only,
+            preserve_zip3,
+            redact_obx_narrative,
+            redact_nte,
+            pseudonym_key,
+        )?;
+        let msg = self.as_msg(py);
+        TLS_SH_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            let _ = redact_safe_harbor_into(&msg, &cfg, &mut buf);
+            Ok(PyBytes::new(py, &buf))
+        })
     }
 
     pub fn __repr__(&self, py: Python<'_>) -> String {
@@ -881,6 +974,158 @@ fn validate_fhir<'py>(
     Ok(dict)
 }
 
+/// De-identify a single HL7 v2 message under HIPAA 45 CFR § 164.514(b)(2) Safe Harbor rules.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    data,
+    replacement = "[REDACTED]",
+    reference_year = 2026,
+    suppress_age_over_89 = true,
+    preserve_year_only = true,
+    preserve_zip3 = true,
+    redact_obx_narrative = false,
+    redact_nte = true,
+    pseudonym_key = None,
+))]
+fn safe_harbor<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    replacement: &str,
+    reference_year: u16,
+    suppress_age_over_89: bool,
+    preserve_year_only: bool,
+    preserve_zip3: bool,
+    redact_obx_narrative: bool,
+    redact_nte: bool,
+    pseudonym_key: Option<&[u8]>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let cfg = build_safe_harbor_config(
+        replacement,
+        reference_year,
+        suppress_age_over_89,
+        preserve_year_only,
+        preserve_zip3,
+        redact_obx_narrative,
+        redact_nte,
+        pseudonym_key,
+    )?;
+    with_input_bytes(data, |bytes| {
+        TLS_TAPE.with(|tcell| {
+            let mut tape = tcell.borrow_mut();
+            index_into_tape(bytes, ParseMode::Lenient, &mut tape)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let msg = Message::from_raw_and_tape(bytes, &tape);
+            TLS_SH_BUF.with(|bcell| {
+                let mut buf = bcell.borrow_mut();
+                let _ = redact_safe_harbor_into(&msg, &cfg, &mut buf);
+                Ok(PyBytes::new(py, &buf))
+            })
+        })
+    })
+}
+
+/// De-identify a single HL7 v2 message under HIPAA Safe Harbor rules, returning `(bytes, audit_dict)`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    data,
+    replacement = "[REDACTED]",
+    reference_year = 2026,
+    suppress_age_over_89 = true,
+    preserve_year_only = true,
+    preserve_zip3 = true,
+    redact_obx_narrative = false,
+    redact_nte = true,
+    pseudonym_key = None,
+))]
+fn safe_harbor_with_audit<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    replacement: &str,
+    reference_year: u16,
+    suppress_age_over_89: bool,
+    preserve_year_only: bool,
+    preserve_zip3: bool,
+    redact_obx_narrative: bool,
+    redact_nte: bool,
+    pseudonym_key: Option<&[u8]>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let cfg = build_safe_harbor_config(
+        replacement,
+        reference_year,
+        suppress_age_over_89,
+        preserve_year_only,
+        preserve_zip3,
+        redact_obx_narrative,
+        redact_nte,
+        pseudonym_key,
+    )?;
+    with_input_bytes(data, |bytes| {
+        TLS_TAPE.with(|tcell| {
+            let mut tape = tcell.borrow_mut();
+            index_into_tape(bytes, ParseMode::Lenient, &mut tape)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let msg = Message::from_raw_and_tape(bytes, &tape);
+            TLS_SH_BUF.with(|bcell| {
+                let mut buf = bcell.borrow_mut();
+                let audit = redact_safe_harbor_into(&msg, &cfg, &mut buf);
+                Ok((PyBytes::new(py, &buf), audit_to_pydict(py, audit)?))
+            })
+        })
+    })
+}
+
+/// Parallel Rayon HIPAA Safe Harbor de-identification over a multi-message buffer (GIL released).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    data,
+    replacement = "[REDACTED]",
+    reference_year = 2026,
+    suppress_age_over_89 = true,
+    preserve_year_only = true,
+    preserve_zip3 = true,
+    redact_obx_narrative = false,
+    redact_nte = true,
+    pseudonym_key = None,
+    strict = false,
+))]
+fn batch_safe_harbor<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    replacement: &str,
+    reference_year: u16,
+    suppress_age_over_89: bool,
+    preserve_year_only: bool,
+    preserve_zip3: bool,
+    redact_obx_narrative: bool,
+    redact_nte: bool,
+    pseudonym_key: Option<&[u8]>,
+    strict: bool,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let cfg = build_safe_harbor_config(
+        replacement,
+        reference_year,
+        suppress_age_over_89,
+        preserve_year_only,
+        preserve_zip3,
+        redact_obx_narrative,
+        redact_nte,
+        pseudonym_key,
+    )?;
+    let mode = if strict {
+        ParseMode::Strict
+    } else {
+        ParseMode::Lenient
+    };
+    let raw = extract_input_bytes(data)?;
+    let (out, audit) = py
+        .allow_threads(move || batch_redact_safe_harbor(&raw, mode, &cfg))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((PyBytes::new(py, &out), audit_to_pydict(py, audit)?))
+}
+
 /// Wrap raw HL7 payload bytes in an MLLP frame (`0x0B ... 0x1C 0x0D`).
 #[pyfunction]
 fn mllp_frame<'py>(py: Python<'py>, payload: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
@@ -913,6 +1158,9 @@ fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(batch_to_fhir_ndjson, m)?)?;
     m.add_function(wrap_pyfunction!(fhir_to_hl7, m)?)?;
     m.add_function(wrap_pyfunction!(validate_fhir, m)?)?;
+    m.add_function(wrap_pyfunction!(safe_harbor, m)?)?;
+    m.add_function(wrap_pyfunction!(safe_harbor_with_audit, m)?)?;
+    m.add_function(wrap_pyfunction!(batch_safe_harbor, m)?)?;
     m.add_function(wrap_pyfunction!(mllp_frame, m)?)?;
     m.add_function(wrap_pyfunction!(simd_backend, m)?)?;
     Ok(())

@@ -40,11 +40,39 @@ jobs:
                -Icrates/hl7hippo-ffi/include formal/cbmc/verify_ffi_contracts.c
 
   kani-rust-proofs:
-    name: Kani (Rust Bounded Model Checking)
+    name: Kani (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: Core & Delimiters
+            harnesses: >-
+              --harness proof_field_span_bitpacking_bijective
+              --harness proof_delimiters_detect_sound
+              --harness proof_delimiters_ascii_and_strict_distinct
+              --harness proof_decode_bytes_cp1252_sound
+          - group: Search, Path & Escape
+            harnesses: >-
+              --harness proof_byte_search_matches_spec
+              --harness proof_field_path_parse_safe
+              --harness proof_escape_unescape_roundtrip
+              --harness proof_unescape_utf8_safe_and_bounded_sp
+              --harness proof_escape_preserves_non_ascii
+          - group: Tape, Header & Batch
+            harnesses: >-
+              --harness proof_tape_indexer_memory_safe_and_bounded
+              --harness proof_parse_header_bounded
+              --harness proof_split_messages_in_bounds
+              --harness proof_segment_id_no_prefix_collision
+          - group: HIPAA Safe Harbor
+            harnesses: >-
+              --harness proof_safe_harbor_zip3_restricted_exact
+              --harness proof_safe_harbor_date_year_only_and_age89
+              --harness proof_safe_harbor_classify_total_and_clinical_safe
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1
         with:
-          args: -p hl7hippo-core -j 4 --output-format terse
+          args: -p hl7hippo-core --output-format terse ${{ matrix.harnesses }}

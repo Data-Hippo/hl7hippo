@@ -11,8 +11,8 @@ use std::slice;
 
 use hl7hippo_core::tape::index_into_tape;
 use hl7hippo_core::{
-    Delimiters, FieldPath, FieldSpan, ParseError, ParseMode, SegmentEntry, Tape, escape,
-    parse_header, simd_backend_name,
+    Delimiters, FieldPath, FieldSpan, Message, ParseError, ParseMode, SafeHarborConfig,
+    SegmentEntry, Tape, escape, parse_header, redact_safe_harbor_into, simd_backend_name,
 };
 
 pub mod jni;
@@ -59,6 +59,7 @@ pub const FLAT_FIELD_WORDS: usize = 3;
 thread_local! {
     pub(crate) static TLS_PARSER: RefCell<Tape> = RefCell::new(Tape::with_capacity(64, 512));
     pub(crate) static TLS_JSON_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
+    pub(crate) static TLS_SAFE_HARBOR_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
 }
 
 // ============================================================================
@@ -514,6 +515,25 @@ impl Hl7Message {
     pub(crate) unsafe fn as_core_message(&self) -> TapeView<'_, '_> {
         let (raw, tape, _) = unsafe { self.parts() };
         TapeView { raw, tape }
+    }
+
+    #[inline(always)]
+    pub(crate) unsafe fn as_hl7_message(&self) -> Message<'_, '_> {
+        match &self.storage {
+            MessageStorage::Borrowed {
+                input_ptr,
+                trim_end,
+                tape_ptr,
+                ..
+            } => {
+                let raw_full = unsafe { slice::from_raw_parts(*input_ptr, *trim_end) };
+                let tape = unsafe { &**tape_ptr };
+                Message::from_raw_and_tape(raw_full, tape)
+            }
+            MessageStorage::Owned { raw, tape, .. } => {
+                Message::from_raw_and_tape(raw.as_slice(), tape)
+            }
+        }
     }
 }
 
@@ -1315,6 +1335,45 @@ pub unsafe extern "C" fn hl7_parse_to_json(
 }
 
 // ============================================================================
+// HIPAA 45 CFR § 164.514(b)(2) Safe Harbor De-Identification
+// ============================================================================
+
+#[no_mangle]
+pub unsafe extern "C" fn hl7_message_redact_safe_harbor(
+    msg: *const Hl7Message,
+    reference_year: u16,
+    replacement_ptr: *const u8,
+    replacement_len: usize,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> i64 {
+    if msg.is_null() {
+        return HL7_ERR_NULL_PTR as i64;
+    }
+    if replacement_ptr.is_null() && replacement_len > 0 {
+        return HL7_ERR_NULL_PTR as i64;
+    }
+    let mut cfg = SafeHarborConfig::default();
+    if reference_year != 0 {
+        cfg.reference_year = reference_year;
+    }
+    if !replacement_ptr.is_null() {
+        let repl_slice = if replacement_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(replacement_ptr, replacement_len) }
+        };
+        cfg.replacement = String::from_utf8_lossy(repl_slice).into_owned();
+    }
+    let core_msg = unsafe { (*msg).as_hl7_message() };
+    TLS_SAFE_HARBOR_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        let _ = redact_safe_harbor_into(&core_msg, &cfg, &mut buf);
+        unsafe { copy_bytes_to_out(&buf, out_buf, out_cap) }
+    })
+}
+
+// ============================================================================
 // Sub-100ns Header-Only Routing
 // ============================================================================
 
@@ -1815,6 +1874,86 @@ mod tests {
             let backend = CStr::from_ptr(hl7_simd_backend()).to_str().unwrap();
             assert_eq!(backend, simd_backend_name());
             assert_eq!(CStr::from_ptr(hl7_version()).to_str().unwrap(), "0.1.0");
+        }
+    }
+
+    #[test]
+    fn c_abi_safe_harbor_buffer_sizing_borrowed_and_owned() {
+        unsafe {
+            assert_eq!(
+                hl7_message_redact_safe_harbor(ptr::null(), 2026, ptr::null(), 0, ptr::null_mut(), 0),
+                HL7_ERR_NULL_PTR as i64
+            );
+
+            // Wrap SAMPLE_ADT in MLLP + BOM to verify trim_start handling on borrowed messages.
+            let mut framed = vec![0x0Bu8, 0xEF, 0xBB, 0xBF];
+            framed.extend_from_slice(SAMPLE_ADT);
+            framed.extend_from_slice(&[0x1C, 0x0D]);
+
+            let parser = hl7_parser_new();
+            let borrowed = hl7_parse(parser, framed.as_ptr(), framed.len());
+            assert!(!borrowed.is_null());
+
+            // 1. Buffer size query (out_buf = NULL, out_cap = 0) with default replacement
+            let needed = hl7_message_redact_safe_harbor(
+                borrowed,
+                2026,
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                0,
+            );
+            assert!(needed > 100);
+
+            // 2. Actual write with exact buffer capacity
+            let mut out = vec![0u8; needed as usize];
+            let written = hl7_message_redact_safe_harbor(
+                borrowed,
+                2026,
+                ptr::null(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            );
+            assert_eq!(written, needed);
+            let out_str = std::str::from_utf8(&out).unwrap();
+            assert!(out_str.contains("[REDACTED]"));
+            assert!(out_str.contains("^^^^021"));
+            assert!(out_str.contains("|1984|F|"));
+            assert!(!out_str.contains("MRN12345"));
+            assert!(!out_str.contains("DOE^JANE"));
+            assert!(!out_str.contains("02115"));
+            assert!(!out_str.contains("555-0100"));
+
+            // 3. Owned message with explicit empty replacement ""
+            let owned = hl7_parse_owned(SAMPLE_ADT.as_ptr(), SAMPLE_ADT.len());
+            assert!(!owned.is_null());
+            let empty = b"";
+            let needed_empty = hl7_message_redact_safe_harbor(
+                owned,
+                2026,
+                empty.as_ptr(),
+                0,
+                ptr::null_mut(),
+                0,
+            );
+            let mut out_empty = vec![0u8; needed_empty as usize];
+            let w_empty = hl7_message_redact_safe_harbor(
+                owned,
+                2026,
+                empty.as_ptr(),
+                0,
+                out_empty.as_mut_ptr(),
+                out_empty.len(),
+            );
+            assert_eq!(w_empty, needed_empty);
+            let s_empty = std::str::from_utf8(&out_empty).unwrap();
+            assert!(!s_empty.contains("[REDACTED]"));
+            assert!(!s_empty.contains("DOE^JANE"));
+            assert!(s_empty.contains("^^^^021"));
+
+            hl7_message_free(owned);
+            hl7_parser_free(parser);
         }
     }
 }

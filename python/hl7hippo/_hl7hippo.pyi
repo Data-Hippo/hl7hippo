@@ -24,6 +24,17 @@ class Message:
     def to_fhir_json(self, version: Literal["R4", "R5"] = "R4") -> str: ...
     def ack(self, code: str = "AA", text: str | None = None) -> bytes: ...
     def redact(self, targets: Sequence[tuple[str, int]], replacement: str = "REDACTED") -> bytes: ...
+    def safe_harbor(
+        self,
+        replacement: str = "[REDACTED]",
+        reference_year: int = 2026,
+        suppress_age_over_89: bool = True,
+        preserve_year_only: bool = True,
+        preserve_zip3: bool = True,
+        redact_obx_narrative: bool = False,
+        redact_nte: bool = True,
+        pseudonym_key: bytes | None = None,
+    ) -> bytes: ...
 
 class Parser:
     def __init__(self, strict: bool = False) -> None: ...
@@ -98,5 +109,39 @@ def to_fhir_json(data: bytes | str, version: Literal["R4", "R5"] = "R4") -> str:
 def batch_to_fhir_ndjson(data: bytes | str, version: Literal["R4", "R5"] = "R4") -> bytes: ...
 def fhir_to_hl7(data: bytes | str) -> bytes: ...
 def validate_fhir(data: bytes | str, version: Literal["R4", "R5"] = "R4") -> dict[str, Any]: ...
+def safe_harbor(
+    data: bytes | str,
+    replacement: str = "[REDACTED]",
+    reference_year: int = 2026,
+    suppress_age_over_89: bool = True,
+    preserve_year_only: bool = True,
+    preserve_zip3: bool = True,
+    redact_obx_narrative: bool = False,
+    redact_nte: bool = True,
+    pseudonym_key: bytes | None = None,
+) -> bytes: ...
+def safe_harbor_with_audit(
+    data: bytes | str,
+    replacement: str = "[REDACTED]",
+    reference_year: int = 2026,
+    suppress_age_over_89: bool = True,
+    preserve_year_only: bool = True,
+    preserve_zip3: bool = True,
+    redact_obx_narrative: bool = False,
+    redact_nte: bool = True,
+    pseudonym_key: bytes | None = None,
+) -> tuple[bytes, dict[str, int]]: ...
+def batch_safe_harbor(
+    data: bytes | str,
+    replacement: str = "[REDACTED]",
+    reference_year: int = 2026,
+    suppress_age_over_89: bool = True,
+    preserve_year_only: bool = True,
+    preserve_zip3: bool = True,
+    redact_obx_narrative: bool = False,
+    redact_nte: bool = True,
+    pseudonym_key: bytes | None = None,
+    strict: bool = False,
+) -> tuple[bytes, dict[str, int]]: ...
 def mllp_frame(payload: bytes | str) -> bytes: ...
 def simd_backend() -> str: ...

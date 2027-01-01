@@ -444,6 +444,32 @@ int64_t hl7_parse_to_json(
 );
 
 /* ============================================================================
+ * HIPAA 45 CFR § 164.514(b)(2) Safe Harbor De-Identification
+ * ============================================================================ */
+
+/**
+ * De-identify `msg` according to HIPAA 45 CFR § 164.514(b)(2) Safe Harbor rules,
+ * writing the de-identified ER7 bytes into `out_buf` (NOT null-terminated).
+ *
+ * - `reference_year`: reference year for age > 89 suppression (pass 0 for default 2026).
+ * - `replacement_ptr` / `replacement_len`: replacement bytes for redacted fields
+ *   (pass `replacement_ptr = NULL, replacement_len = 0` for default `"[REDACTED]"`).
+ *
+ * Return value (`int64_t`) — exact same buffer-sizing contract as `hl7_message_to_json`:
+ * - `< 0`        : `HL7_ERR_*` error code.
+ * - `<= out_cap` : success; exact de-identified byte length written to `out_buf`.
+ * - `> out_cap`  : `out_buf` too small (nothing written); exact required byte length.
+ */
+int64_t hl7_message_redact_safe_harbor(
+    const Hl7Message* msg,
+    uint16_t reference_year,
+    const uint8_t* replacement_ptr,
+    size_t replacement_len,
+    uint8_t* out_buf,
+    size_t out_cap
+);
+
+/* ============================================================================
  * Sub-100ns Header-Only Routing
  * ============================================================================ */
 
