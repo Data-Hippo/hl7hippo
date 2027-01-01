@@ -36,7 +36,7 @@ pub fn split_messages(mut input: &[u8]) -> Vec<&[u8]> {
     #[cfg(not(kani))]
     let mut out = Vec::with_capacity((input.len() >> 9).max(16));
     #[cfg(kani)]
-    let mut out: Vec<&[u8]> = vec![&[]; 8];
+    let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 8]);
     #[cfg(kani)]
     let mut out_len = 0usize;
     let len = input.len();
@@ -93,7 +93,7 @@ fn split_mllp(input: &[u8]) -> Vec<&[u8]> {
     #[cfg(not(kani))]
     let mut out = Vec::with_capacity((input.len() >> 9).max(8));
     #[cfg(kani)]
-    let mut out: Vec<&[u8]> = vec![&[]; 8];
+    let mut out: Vec<&[u8]> = Vec::from([&b""[..]; 8]);
     #[cfg(kani)]
     let mut out_len = 0usize;
     let mut pos = 0usize;

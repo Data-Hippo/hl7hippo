@@ -735,18 +735,15 @@ pub fn index_into_tape(
     }
     #[cfg(kani)]
     {
-        // Pre-fill fixed bounds-checked slots for CBMC without symbolic realloc paths.
-        tape.fields = vec![FieldSpan::new(0, 0, false, false); 32];
-        tape.segments = vec![
-            SegmentEntry {
-                id_u32: 0,
-                start: 0,
-                end: 0,
-                first_field: 0,
-                field_count: 0,
-            };
-            8
-        ];
+        // Pre-fill fixed bounds-checked slots via constant array copy (zero init loop, zero realloc).
+        tape.fields = Vec::from([FieldSpan::new(0, 0, false, false); 16]);
+        tape.segments = Vec::from([SegmentEntry {
+            id_u32: 0,
+            start: 0,
+            end: 0,
+            first_field: 0,
+            field_count: 0,
+        }; 8]);
     }
 
     let field_sep = delims.field;
