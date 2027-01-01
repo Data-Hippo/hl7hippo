@@ -189,29 +189,48 @@ pub fn extract_columns(
     }
 }
 
-/// Memory-mapped HL7 batch archive for zero-copy multi-GB file ingestion.
+/// Memory-mapped HL7 batch archive for zero-copy multi-GB file ingestion
+/// (uses safe buffered file read when `feature = "pure-safe"` is enabled).
 #[cfg(feature = "mmap")]
 pub struct MmapArchive {
+    #[cfg(not(feature = "pure-safe"))]
     mmap: memmap2::Mmap,
+    #[cfg(feature = "pure-safe")]
+    bytes: Vec<u8>,
 }
 
 #[cfg(feature = "mmap")]
 impl MmapArchive {
-    /// Open and memory-map an HL7 file on disk.
+    /// Open and memory-map an HL7 file on disk (or read into memory under `pure-safe`).
     pub fn open<P: AsRef<std::path::Path>>(path: P) -> std::io::Result<Self> {
-        let file = std::fs::File::open(path)?;
-        // SAFETY: read-only memory map of an immutable archive file.
-        let mmap = unsafe { memmap2::Mmap::map(&file)? };
-        Ok(Self { mmap })
+        #[cfg(not(feature = "pure-safe"))]
+        {
+            let file = std::fs::File::open(path)?;
+            // SAFETY: read-only memory map of an immutable archive file.
+            let mmap = unsafe { memmap2::Mmap::map(&file)? };
+            Ok(Self { mmap })
+        }
+        #[cfg(feature = "pure-safe")]
+        {
+            let bytes = std::fs::read(path)?;
+            Ok(Self { bytes })
+        }
     }
 
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.mmap
+        #[cfg(not(feature = "pure-safe"))]
+        {
+            &self.mmap
+        }
+        #[cfg(feature = "pure-safe")]
+        {
+            &self.bytes
+        }
     }
 
     /// Split the mapped archive into zero-copy message slices.
     pub fn messages(&self) -> Vec<&[u8]> {
-        split_messages(&self.mmap)
+        split_messages(self.as_bytes())
     }
 }

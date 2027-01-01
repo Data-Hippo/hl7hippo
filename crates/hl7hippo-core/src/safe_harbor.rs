@@ -6,6 +6,7 @@
 //! pseudonymization (`P_<16hex>`), achieving multi-GiB/s throughput with 0 heap
 //! allocations per message in steady state.
 
+#[cfg(feature = "parallel")]
 use crate::delimiters::ParseMode;
 use crate::message::Message;
 use crate::tape::SegmentEntry;

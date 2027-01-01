@@ -99,7 +99,7 @@ fn decode_escape_code(code: &[u8], delims: &Delimiters, out: &mut String) -> boo
             }
         }
         _ if code.starts_with(b".sp") => {
-            let suffix = std::str::from_utf8(&code[3..]).ok().map(str::trim);
+            let suffix = crate::message::utf8_validate(&code[3..]).ok().map(str::trim);
             match suffix {
                 Some("") => {
                     out.push('\n');

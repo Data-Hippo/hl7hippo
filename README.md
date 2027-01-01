@@ -177,7 +177,7 @@ Building from source with `maturin`:
 maturin develop --release
 ```
 
-### Rust (Edition 2024)
+### Rust (Edition 2021, MSRV 1.89)
 
 Add the umbrella crate (all features enabled by default: `mllp`, `fhir`, `arrow`):
 
@@ -186,7 +186,14 @@ Add the umbrella crate (all features enabled by default: `mllp`, `fhir`, `arrow`
 hl7hippo = "0.1"
 ```
 
-Or depend on individual subcrates (`hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`) with fine-grained feature flags (`parallel`, `mmap`, `async`).
+For regulated environments requiring compiler-enforced **zero `unsafe`** (`#![forbid(unsafe_code)]` across `hl7hippo`, `hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, and `hl7hippo-arrow`):
+
+```toml
+[dependencies]
+hl7hippo = { version = "0.1", features = ["pure-safe"] }
+```
+
+Or depend on individual subcrates (`hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`) with fine-grained feature flags (`parallel`, `mmap`, `async`, `pure-safe`).
 
 ---
 

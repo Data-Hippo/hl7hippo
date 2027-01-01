@@ -12,8 +12,7 @@ pub(crate) fn fmt_usize(mut n: usize, buf: &mut [u8; 20]) -> &str {
             break;
         }
     }
-    // SAFETY: ASCII digits only.
-    unsafe { std::str::from_utf8_unchecked(&buf[i..]) }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
 }
 
 /// Zero-dependency stack formatter for `i64`.
@@ -34,8 +33,7 @@ pub(crate) fn fmt_i64(n: i64, buf: &mut [u8; 21]) -> &str {
         i -= 1;
         buf[i] = b'-';
     }
-    // SAFETY: ASCII digits + optional '-'.
-    unsafe { std::str::from_utf8_unchecked(&buf[i..]) }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
 }
 
 /// Target FHIR specification release.
@@ -102,8 +100,7 @@ impl FhirDateBuf {
 
     #[inline]
     pub fn as_str(&self) -> &str {
-        // SAFETY: only ASCII bytes are ever written to `self.buf`.
-        unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len as usize]) }
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
     }
 }
 

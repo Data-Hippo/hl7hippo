@@ -23,6 +23,10 @@ jobs:
           components: clippy
       - name: Run Rust unit, integration, zero-alloc, and adversarial fuzz tests
         run: cargo test --workspace --exclude hl7hippo-py
+      - name: Run compiler-enforced pure-safe (#![forbid(unsafe_code)]) tests & clippy
+        run: |
+          cargo test -p hl7hippo-core --features pure-safe
+          cargo clippy -p hl7hippo --features pure-safe --all-targets -- -D warnings
       - name: Run clippy
         run: cargo clippy --workspace --exclude hl7hippo-py --all-targets -- -D warnings
       - name: Build release FFI cdylib

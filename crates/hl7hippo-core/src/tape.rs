@@ -209,119 +209,287 @@ const ID_MSH: u32 = SegmentEntry::pack_id(*b"MSH");
 const ID_FHS: u32 = SegmentEntry::pack_id(*b"FHS");
 const ID_BHS: u32 = SegmentEntry::pack_id(*b"BHS");
 
-/// Raw-pointer writer over `Tape::fields` and `Tape::segments` that eliminates per-push
-/// capacity checks inside the tight SIMD bit-extraction loop while guaranteeing length
-/// synchronization on drop (including early `Err` returns).
-struct TapeWriter<'a> {
-    tape: &'a mut Tape,
-    f_ptr: *mut FieldSpan,
-    f_len: usize,
-    f_cap: usize,
-    s_ptr: *mut SegmentEntry,
-    s_len: usize,
-    s_cap: usize,
-}
+#[cfg(not(feature = "pure-safe"))]
+mod writer_impl {
+    use super::{FieldSpan, FLAG_HAS_ESCAPE, SegmentEntry, Tape};
 
-impl<'a> TapeWriter<'a> {
-    #[inline(always)]
-    fn new(tape: &'a mut Tape) -> Self {
-        let f_ptr = tape.fields.as_mut_ptr();
-        let f_len = tape.fields.len();
-        let f_cap = tape.fields.capacity();
-        let s_ptr = tape.segments.as_mut_ptr();
-        let s_len = tape.segments.len();
-        let s_cap = tape.segments.capacity();
-        Self {
-            tape,
-            f_ptr,
-            f_len,
-            f_cap,
-            s_ptr,
-            s_len,
-            s_cap,
+    /// Raw-pointer writer over `Tape::fields` and `Tape::segments` that eliminates per-push
+    /// capacity checks inside the tight SIMD bit-extraction loop while guaranteeing length
+    /// synchronization on drop (including early `Err` returns).
+    pub(super) struct TapeWriter<'a> {
+        tape: &'a mut Tape,
+        f_ptr: *mut FieldSpan,
+        f_len: usize,
+        f_cap: usize,
+        s_ptr: *mut SegmentEntry,
+        s_len: usize,
+        s_cap: usize,
+    }
+
+    impl<'a> TapeWriter<'a> {
+        #[inline(always)]
+        pub(super) fn new(tape: &'a mut Tape) -> Self {
+            let f_ptr = tape.fields.as_mut_ptr();
+            let f_len = tape.fields.len();
+            let f_cap = tape.fields.capacity();
+            let s_ptr = tape.segments.as_mut_ptr();
+            let s_len = tape.segments.len();
+            let s_cap = tape.segments.capacity();
+            Self {
+                tape,
+                f_ptr,
+                f_len,
+                f_cap,
+                s_ptr,
+                s_len,
+                s_cap,
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn field_len(&self) -> usize {
+            self.f_len
+        }
+
+        #[inline(always)]
+        pub(super) fn field_span_len(&self, idx: usize) -> usize {
+            // SAFETY: caller passes `seg_first_field < self.f_len`.
+            unsafe { (*self.f_ptr.add(idx)).len() }
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn grow_fields(&mut self, additional: usize) {
+            // SAFETY: `0..self.f_len` are initialized `FieldSpan`s.
+            unsafe {
+                self.tape.fields.set_len(self.f_len);
+            }
+            self.tape.fields.reserve(additional);
+            self.f_ptr = self.tape.fields.as_mut_ptr();
+            self.f_cap = self.tape.fields.capacity();
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn grow_segments(&mut self, additional: usize) {
+            // SAFETY: `0..self.s_len` are initialized `SegmentEntry`s.
+            unsafe {
+                self.tape.segments.set_len(self.s_len);
+            }
+            self.tape.segments.reserve(additional);
+            self.s_ptr = self.tape.segments.as_mut_ptr();
+            self.s_cap = self.tape.segments.capacity();
+        }
+
+        #[inline(always)]
+        pub(super) fn push_field_fast(&mut self, span: FieldSpan) {
+            // SAFETY: caller ensured capacity via `ensure_fields_for_mask`.
+            unsafe {
+                self.f_ptr.add(self.f_len).write(span);
+            }
+            self.f_len += 1;
+        }
+
+        #[inline(always)]
+        pub(super) fn push_field(&mut self, span: FieldSpan) {
+            if self.f_len == self.f_cap {
+                self.grow_fields(64);
+            }
+            self.push_field_fast(span);
+        }
+
+        #[inline(always)]
+        pub(super) fn push_segment(&mut self, entry: SegmentEntry) {
+            if self.s_len == self.s_cap {
+                self.grow_segments(32);
+            }
+            // SAFETY: capacity was just ensured.
+            unsafe {
+                self.s_ptr.add(self.s_len).write(entry);
+            }
+            self.s_len += 1;
+        }
+
+        #[inline(always)]
+        pub(super) fn ensure_fields_for_mask(&mut self, mask: u64) {
+            if self.f_cap - self.f_len < 65 {
+                let need = mask.count_ones() as usize + 1;
+                if need > self.f_cap - self.f_len {
+                    self.grow_fields(need.max(128));
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn drain_seps_branchless(
+            &mut self,
+            mut seps: u64,
+            base: usize,
+            field_start: &mut usize,
+            field_has_esc: &mut bool,
+        ) {
+            let mut fstart = *field_start;
+            let f_ptr = self.f_ptr;
+            let mut f_len = self.f_len;
+            if *field_has_esc && seps != 0 {
+                let bit = seps.trailing_zeros();
+                seps &= seps - 1;
+                let pos = base + bit as usize;
+                let flen = (pos - fstart) as u32;
+                unsafe {
+                    f_ptr.add(f_len).write(FieldSpan {
+                        start: fstart as u32,
+                        len_and_flags: flen | FLAG_HAS_ESCAPE,
+                    });
+                }
+                f_len += 1;
+                fstart = pos + 1;
+                *field_has_esc = false;
+            }
+            while seps != 0 {
+                let b0 = seps.trailing_zeros();
+                seps &= seps - 1;
+                let p0 = base + b0 as usize;
+                let len0 = (p0 - fstart) as u32;
+                unsafe {
+                    f_ptr.add(f_len).write(FieldSpan {
+                        start: fstart as u32,
+                        len_and_flags: len0,
+                    });
+                }
+                fstart = p0 + 1;
+                f_len += 1;
+                if seps == 0 {
+                    break;
+                }
+                let b1 = seps.trailing_zeros();
+                seps &= seps - 1;
+                let p1 = base + b1 as usize;
+                let len1 = (p1 - fstart) as u32;
+                unsafe {
+                    f_ptr.add(f_len).write(FieldSpan {
+                        start: fstart as u32,
+                        len_and_flags: len1,
+                    });
+                }
+                fstart = p1 + 1;
+                f_len += 1;
+            }
+            self.f_len = f_len;
+            *field_start = fstart;
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn grow_fields(&mut self, additional: usize) {
-        // SAFETY: `0..self.f_len` are initialized `FieldSpan`s.
-        unsafe {
-            self.tape.fields.set_len(self.f_len);
-        }
-        self.tape.fields.reserve(additional);
-        self.f_ptr = self.tape.fields.as_mut_ptr();
-        self.f_cap = self.tape.fields.capacity();
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn grow_segments(&mut self, additional: usize) {
-        // SAFETY: `0..self.s_len` are initialized `SegmentEntry`s.
-        unsafe {
-            self.tape.segments.set_len(self.s_len);
-        }
-        self.tape.segments.reserve(additional);
-        self.s_ptr = self.tape.segments.as_mut_ptr();
-        self.s_cap = self.tape.segments.capacity();
-    }
-
-    /// Push a `FieldSpan` without bounds check.
-    ///
-    /// # Safety
-    /// Caller must ensure `self.f_len < self.f_cap`.
-    #[inline(always)]
-    unsafe fn push_field_unchecked(&mut self, span: FieldSpan) {
-        unsafe {
-            self.f_ptr.add(self.f_len).write(span);
-        }
-        self.f_len += 1;
-    }
-
-    #[inline(always)]
-    fn push_field(&mut self, span: FieldSpan) {
-        if self.f_len == self.f_cap {
-            self.grow_fields(64);
-        }
-        // SAFETY: capacity was just ensured.
-        unsafe {
-            self.push_field_unchecked(span);
-        }
-    }
-
-    #[inline(always)]
-    fn push_segment(&mut self, entry: SegmentEntry) {
-        if self.s_len == self.s_cap {
-            self.grow_segments(32);
-        }
-        // SAFETY: capacity was just ensured.
-        unsafe {
-            self.s_ptr.add(self.s_len).write(entry);
-        }
-        self.s_len += 1;
-    }
-
-    #[inline(always)]
-    fn ensure_fields_for_mask(&mut self, mask: u64) {
-        if self.f_cap - self.f_len < 65 {
-            let need = mask.count_ones() as usize + 1;
-            if need > self.f_cap - self.f_len {
-                self.grow_fields(need.max(128));
+    impl Drop for TapeWriter<'_> {
+        #[inline(always)]
+        fn drop(&mut self) {
+            // SAFETY: `0..self.f_len` and `0..self.s_len` have all been initialized.
+            unsafe {
+                self.tape.fields.set_len(self.f_len);
+                self.tape.segments.set_len(self.s_len);
             }
         }
     }
-}
 
-impl Drop for TapeWriter<'_> {
     #[inline(always)]
-    fn drop(&mut self) {
-        // SAFETY: `0..self.f_len` and `0..self.s_len` have all been initialized.
-        unsafe {
-            self.tape.fields.set_len(self.f_len);
-            self.tape.segments.set_len(self.s_len);
-        }
+    pub(super) fn byte_at(input: &[u8], idx: usize) -> u8 {
+        debug_assert!(idx < input.len());
+        // SAFETY: caller verified `idx < input.len()`.
+        unsafe { *input.as_ptr().add(idx) }
     }
 }
+
+#[cfg(feature = "pure-safe")]
+mod writer_impl {
+    use super::{FieldSpan, FLAG_HAS_ESCAPE, SegmentEntry, Tape};
+
+    /// Pure-safe `TapeWriter` backed directly by `Vec::push` (zero `unsafe`).
+    pub(super) struct TapeWriter<'a> {
+        tape: &'a mut Tape,
+    }
+
+    impl<'a> TapeWriter<'a> {
+        #[inline(always)]
+        pub(super) fn new(tape: &'a mut Tape) -> Self {
+            Self { tape }
+        }
+
+        #[inline(always)]
+        pub(super) fn field_len(&self) -> usize {
+            self.tape.fields.len()
+        }
+
+        #[inline(always)]
+        pub(super) fn field_span_len(&self, idx: usize) -> usize {
+            self.tape.fields[idx].len()
+        }
+
+        #[inline(always)]
+        pub(super) fn push_field_fast(&mut self, span: FieldSpan) {
+            self.tape.fields.push(span);
+        }
+
+        #[inline(always)]
+        pub(super) fn push_field(&mut self, span: FieldSpan) {
+            self.tape.fields.push(span);
+        }
+
+        #[inline(always)]
+        pub(super) fn push_segment(&mut self, entry: SegmentEntry) {
+            self.tape.segments.push(entry);
+        }
+
+        #[inline(always)]
+        pub(super) fn ensure_fields_for_mask(&mut self, mask: u64) {
+            let need = mask.count_ones() as usize + 1;
+            if self.tape.fields.capacity() - self.tape.fields.len() < need {
+                self.tape.fields.reserve(need.max(128));
+            }
+        }
+
+        #[inline(always)]
+        pub(super) fn drain_seps_branchless(
+            &mut self,
+            mut seps: u64,
+            base: usize,
+            field_start: &mut usize,
+            field_has_esc: &mut bool,
+        ) {
+            let mut fstart = *field_start;
+            if *field_has_esc && seps != 0 {
+                let bit = seps.trailing_zeros();
+                seps &= seps - 1;
+                let pos = base + bit as usize;
+                let flen = (pos - fstart) as u32;
+                self.tape.fields.push(FieldSpan {
+                    start: fstart as u32,
+                    len_and_flags: flen | FLAG_HAS_ESCAPE,
+                });
+                fstart = pos + 1;
+                *field_has_esc = false;
+            }
+            while seps != 0 {
+                let bit = seps.trailing_zeros();
+                seps &= seps - 1;
+                let pos = base + bit as usize;
+                let flen = (pos - fstart) as u32;
+                self.tape.fields.push(FieldSpan {
+                    start: fstart as u32,
+                    len_and_flags: flen,
+                });
+                fstart = pos + 1;
+            }
+            *field_start = fstart;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn byte_at(input: &[u8], idx: usize) -> u8 {
+        input[idx]
+    }
+}
+
+use writer_impl::{TapeWriter, byte_at};
 
 #[inline(always)]
 fn is_header_id(id: u32) -> bool {
@@ -395,14 +563,10 @@ fn handle_header_sep(
         // field 0 = "MSH" (`field_start..pos`), verbatim
         // field 1 = "|" (`pos..pos+1`), verbatim
         // Guarantee room for this extra push plus any remaining bits in the current 64B chunk.
-        if writer.f_cap - writer.f_len < 66 {
-            writer.grow_fields(128);
-        }
+        writer.ensure_fields_for_mask(u64::MAX);
         let f0_len = (pos - *field_start) as u32;
-        unsafe {
-            writer.push_field_unchecked(FieldSpan::new(*field_start as u32, f0_len, false, true));
-            writer.push_field_unchecked(FieldSpan::new(pos as u32, 1, false, true));
-        }
+        writer.push_field(FieldSpan::new(*field_start as u32, f0_len, false, true));
+        writer.push_field(FieldSpan::new(pos as u32, 1, false, true));
         *header_special_left = 1;
         *field_start = pos + 1;
         *field_has_esc = false;
@@ -436,10 +600,10 @@ fn close_segment(
         if verbatim { false } else { field_has_esc },
         verbatim,
     ));
-    let field_count = writer.f_len as u32 - seg_first_field;
+    let field_count = writer.field_len() as u32 - seg_first_field;
     // In Lenient mode, if field 0 was shorter than 3 bytes (e.g. `AB|1` or `|foo`),
     // mask out trailing bytes from `seg_id_u32` so `segment("AB")` matches accurately.
-    let f0_len = unsafe { (*writer.f_ptr.add(seg_first_field as usize)).len() };
+    let f0_len = writer.field_span_len(seg_first_field as usize);
     if f0_len < 3 {
         let shift = (f0_len * 8) as u32;
         seg_id_u32 &= (1u32 << shift) - 1;
@@ -474,10 +638,8 @@ pub fn index_into_tape(
     }
 
     if mode == ParseMode::Strict {
-        if let Err(e) = std::str::from_utf8(input) {
-            return Err(ParseError::InvalidUtf8 {
-                offset: e.valid_up_to(),
-            });
+        if let Err(offset) = crate::message::utf8_validate(input) {
+            return Err(ParseError::InvalidUtf8 { offset });
         }
     }
 
@@ -508,7 +670,6 @@ pub fn index_into_tape(
 
     let field_sep = delims.field;
     let esc_char = delims.escape;
-    let ptr = input.as_ptr();
 
     let mut writer = TapeWriter::new(tape);
 
@@ -564,7 +725,7 @@ pub fn index_into_tape(
         });
         let mut p = msh2_end + 1;
         while p < len {
-            let nb = unsafe { *ptr.add(p) };
+            let nb = byte_at(input, p);
             if nb == b'\r' || nb == b'\n' {
                 p += 1;
             } else {
@@ -579,7 +740,7 @@ pub fn index_into_tape(
             input,
             field_sep,
             mode,
-            writer.f_len,
+            writer.field_len(),
             &mut seg_start,
             &mut seg_first_field,
             &mut seg_id_u32,
@@ -595,7 +756,7 @@ pub fn index_into_tape(
             input,
             field_sep,
             mode,
-            writer.f_len,
+            writer.field_len(),
             &mut seg_start,
             &mut seg_first_field,
             &mut seg_id_u32,
@@ -606,72 +767,9 @@ pub fn index_into_tape(
         base = 0;
     }
 
-    // Drain a mask of pure field-separator bits (guaranteed no terminators, no escapes, non-header).
-    #[inline(always)]
-    unsafe fn drain_seps_branchless(
-        mut seps: u64,
-        base: usize,
-        writer: &mut TapeWriter<'_>,
-        field_start: &mut usize,
-        field_has_esc: &mut bool,
-    ) {
-        let mut fstart = *field_start;
-        let mut f_ptr = writer.f_ptr;
-        let mut f_len = writer.f_len;
-        if *field_has_esc && seps != 0 {
-            let bit = seps.trailing_zeros();
-            seps &= seps - 1;
-            let pos = base + bit as usize;
-            let flen = (pos - fstart) as u32;
-            unsafe {
-                f_ptr.add(f_len).write(FieldSpan {
-                    start: fstart as u32,
-                    len_and_flags: flen | FLAG_HAS_ESCAPE,
-                });
-            }
-            f_len += 1;
-            fstart = pos + 1;
-            *field_has_esc = false;
-        }
-        // Tight branchless 2x-unrolled field-span emit loop (zero memory loads from input!).
-        while seps != 0 {
-            let b0 = seps.trailing_zeros();
-            seps &= seps - 1;
-            let p0 = base + b0 as usize;
-            let len0 = (p0 - fstart) as u32;
-            unsafe {
-                f_ptr.add(f_len).write(FieldSpan {
-                    start: fstart as u32,
-                    len_and_flags: len0,
-                });
-            }
-            fstart = p0 + 1;
-            f_len += 1;
-            if seps == 0 {
-                break;
-            }
-            let b1 = seps.trailing_zeros();
-            seps &= seps - 1;
-            let p1 = base + b1 as usize;
-            let len1 = (p1 - fstart) as u32;
-            unsafe {
-                f_ptr.add(f_len).write(FieldSpan {
-                    start: fstart as u32,
-                    len_and_flags: len1,
-                });
-            }
-            fstart = p1 + 1;
-            f_len += 1;
-        }
-        let _ = &mut f_ptr;
-        writer.f_len = f_len;
-        *field_start = fstart;
-    }
-
     // Main 64-byte SIMD loop.
     while base + 64 <= len {
-        // SAFETY: `base + 64 <= len`, so `ptr.add(base)` has at least 64 readable bytes.
-        let masks = unsafe { simd::scan_64(ptr.add(base), field_sep, esc_char) };
+        let masks = simd::scan_64_slice(&input[base..], field_sep, esc_char);
         let mut sep_mask = masks.sep;
         let mut term_mask = masks.term;
         let esc_mask = masks.esc;
@@ -683,9 +781,7 @@ pub fn index_into_tape(
                 base += 64;
             } else {
                 // Fast-skip long plain text / base64 payloads using 4-bit nibble LUT SIMD.
-                base = unsafe {
-                    simd::skip_plain_chunks(ptr, len, base + 64, field_sep, esc_char)
-                };
+                base = simd::skip_plain_chunks_slice(input, base + 64, field_sep, esc_char);
             }
             continue;
         }
@@ -696,15 +792,7 @@ pub fn index_into_tape(
             // Ultra-fast branchless path (~99% of chunks in real-world HL7!).
             if term_mask == 0 {
                 // Pure field separators in this 64B chunk — zero terminator checks!
-                unsafe {
-                    drain_seps_branchless(
-                        sep_mask,
-                        base,
-                        &mut writer,
-                        &mut field_start,
-                        &mut field_has_esc,
-                    );
-                }
+                writer.drain_seps_branchless(sep_mask, base, &mut field_start, &mut field_has_esc);
                 base += 64;
                 continue;
             }
@@ -718,15 +806,12 @@ pub fn index_into_tape(
 
                 if seps_before != 0 {
                     if header_special_left == 0 {
-                        unsafe {
-                            drain_seps_branchless(
-                                seps_before,
-                                base,
-                                &mut writer,
-                                &mut field_start,
-                                &mut field_has_esc,
-                            );
-                        }
+                        writer.drain_seps_branchless(
+                            seps_before,
+                            base,
+                            &mut field_start,
+                            &mut field_has_esc,
+                        );
                     } else {
                         let mut s = seps_before;
                         while s != 0 {
@@ -735,14 +820,12 @@ pub fn index_into_tape(
                             let pos = base + bit as usize;
                             if header_special_left == 0 {
                                 let flen = (pos - field_start) as u32;
-                                unsafe {
-                                    writer.push_field_unchecked(FieldSpan::new(
-                                        field_start as u32,
-                                        flen,
-                                        field_has_esc,
-                                        false,
-                                    ));
-                                }
+                                writer.push_field_fast(FieldSpan::new(
+                                    field_start as u32,
+                                    flen,
+                                    field_has_esc,
+                                    false,
+                                ));
                                 field_start = pos + 1;
                                 field_has_esc = false;
                             } else {
@@ -771,7 +854,7 @@ pub fn index_into_tape(
                 );
                 let mut p = tpos + 1;
                 while p < len {
-                    let nb = unsafe { *ptr.add(p) };
+                    let nb = byte_at(input, p);
                     if nb == b'\r' || nb == b'\n' {
                         p += 1;
                     } else {
@@ -789,7 +872,7 @@ pub fn index_into_tape(
                     input,
                     field_sep,
                     mode,
-                    writer.f_len,
+                    writer.field_len(),
                     &mut seg_start,
                     &mut seg_first_field,
                     &mut seg_id_u32,
@@ -810,15 +893,12 @@ pub fn index_into_tape(
             if !jumped {
                 if sep_mask != 0 {
                     if header_special_left == 0 {
-                        unsafe {
-                            drain_seps_branchless(
-                                sep_mask,
-                                base,
-                                &mut writer,
-                                &mut field_start,
-                                &mut field_has_esc,
-                            );
-                        }
+                        writer.drain_seps_branchless(
+                            sep_mask,
+                            base,
+                            &mut field_start,
+                            &mut field_has_esc,
+                        );
                     } else {
                         let mut s = sep_mask;
                         while s != 0 {
@@ -827,14 +907,12 @@ pub fn index_into_tape(
                             let pos = base + bit as usize;
                             if header_special_left == 0 {
                                 let flen = (pos - field_start) as u32;
-                                unsafe {
-                                    writer.push_field_unchecked(FieldSpan::new(
-                                        field_start as u32,
-                                        flen,
-                                        field_has_esc,
-                                        false,
-                                    ));
-                                }
+                                writer.push_field_fast(FieldSpan::new(
+                                    field_start as u32,
+                                    flen,
+                                    field_has_esc,
+                                    false,
+                                ));
                                 field_start = pos + 1;
                                 field_has_esc = false;
                             } else {
@@ -876,14 +954,12 @@ pub fn index_into_tape(
             if !is_term {
                 if header_special_left == 0 {
                     let flen = (pos - field_start) as u32;
-                    unsafe {
-                        writer.push_field_unchecked(FieldSpan::new(
-                            field_start as u32,
-                            flen,
-                            field_has_esc,
-                            false,
-                        ));
-                    }
+                    writer.push_field_fast(FieldSpan::new(
+                        field_start as u32,
+                        flen,
+                        field_has_esc,
+                        false,
+                    ));
                     field_start = pos + 1;
                     field_has_esc = false;
                 } else {
@@ -908,7 +984,7 @@ pub fn index_into_tape(
                 );
                 let mut p = pos + 1;
                 while p < len {
-                    let nb = unsafe { *ptr.add(p) };
+                    let nb = byte_at(input, p);
                     if nb == b'\r' || nb == b'\n' {
                         p += 1;
                     } else {
@@ -926,7 +1002,7 @@ pub fn index_into_tape(
                     input,
                     field_sep,
                     mode,
-                    writer.f_len,
+                    writer.field_len(),
                     &mut seg_start,
                     &mut seg_first_field,
                     &mut seg_id_u32,
@@ -959,7 +1035,7 @@ pub fn index_into_tape(
     if in_segment && base < len {
         let mut pos = base;
         while pos < len {
-            let b = unsafe { *ptr.add(pos) };
+            let b = byte_at(input, pos);
             if b == field_sep {
                 if header_special_left == 0 {
                     let flen = (pos - field_start) as u32;
@@ -994,7 +1070,7 @@ pub fn index_into_tape(
                 );
                 let mut p = pos + 1;
                 while p < len {
-                    let nb = unsafe { *ptr.add(p) };
+                    let nb = byte_at(input, p);
                     if nb == b'\r' || nb == b'\n' {
                         p += 1;
                     } else {
@@ -1010,7 +1086,7 @@ pub fn index_into_tape(
                     input,
                     field_sep,
                     mode,
-                    writer.f_len,
+                    writer.field_len(),
                     &mut seg_start,
                     &mut seg_first_field,
                     &mut seg_id_u32,

@@ -339,8 +339,7 @@ theorem safeHarborDate_age_over_89_suppressed
   rw [safeHarborDate_cons4]
   by_cases hdig :
       (isAsciiDigit y0 && isAsciiDigit y1 && isAsciiDigit y2 && isAsciiDigit y3) = true
-  · have hcond : true = true ∧ refYear > parseYear4 y0 y1 y2 y3 + 89 := ⟨rfl, hage⟩
-    simp only [if_pos hdig, if_pos hcond]
+  · simp [hdig, hage]
   · simp only [if_neg hdig]
 
 /-- Per-field HIPAA Safe Harbor transformation. -/

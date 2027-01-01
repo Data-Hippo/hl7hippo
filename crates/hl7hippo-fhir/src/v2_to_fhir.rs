@@ -107,8 +107,7 @@ impl IdBuf {
 
     #[inline]
     fn as_str(&self) -> &str {
-        // SAFETY: only ASCII `[A-Za-z0-9\-.]` bytes are stored.
-        unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len as usize]) }
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
     }
 
     #[inline]
@@ -121,8 +120,7 @@ impl IdBuf {
 pub fn to_fhir_bundle_json(msg: &Message<'_, '_>, version: FhirVersion) -> String {
     let mut buf = Vec::with_capacity(msg.raw_bytes().len() * 3 + 512);
     write_fhir_bundle_json(msg, version, &mut buf);
-    // SAFETY: only valid UTF-8 is written.
-    unsafe { String::from_utf8_unchecked(buf) }
+    String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Write a FHIR R4/R5 `Bundle` JSON directly into a reusable `out` byte buffer.

@@ -15,6 +15,10 @@ pub struct ChunkMasks {
     pub esc: u64,
 }
 
+#[cfg(not(feature = "pure-safe"))]
+mod hw_scan {
+    use super::ChunkMasks;
+
 /// Scan a 64-byte aligned-or-unaligned block and return bitmasks for
 /// `field_sep`, `\r`/`\n`, and `escape_char`.
 ///
@@ -71,7 +75,7 @@ pub(crate) unsafe fn scan_64_struct_only(ptr: *const u8, field_sep: u8) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-unsafe fn movemask_64_neon(
+pub(super) unsafe fn movemask_64_neon(
     m0: std::arch::aarch64::uint8x16_t,
     m1: std::arch::aarch64::uint8x16_t,
     m2: std::arch::aarch64::uint8x16_t,
@@ -93,7 +97,7 @@ unsafe fn movemask_64_neon(
 }
 
 #[cfg(target_arch = "aarch64")]
-const NEON_BIT_MASK: [u8; 16] = [
+pub(super) const NEON_BIT_MASK: [u8; 16] = [
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
 ];
 
@@ -631,13 +635,96 @@ unsafe fn scan_64_scalar(ptr: *const u8, field_sep: u8, escape_char: u8) -> Chun
     ChunkMasks { sep, term, esc }
 }
 
+} // mod hw_scan
+
+#[cfg(not(feature = "pure-safe"))]
+pub use hw_scan::scan_64;
+
+/// Pure-safe 64-byte structural scanner (used under `feature = "pure-safe"`).
+#[cfg(feature = "pure-safe")]
+#[inline(always)]
+fn scan_64_safe(chunk: &[u8], field_sep: u8, escape_char: u8) -> ChunkMasks {
+    let block = &chunk[..64];
+    let mut sep = 0u64;
+    let mut term = 0u64;
+    let mut esc = 0u64;
+    for (i, &b) in block.iter().enumerate() {
+        let bit = 1u64 << i;
+        if b == field_sep {
+            sep |= bit;
+        } else if b == b'\r' || b == b'\n' {
+            term |= bit;
+        } else if b == escape_char {
+            esc |= bit;
+        }
+    }
+    ChunkMasks { sep, term, esc }
+}
+
+/// Safe slice-based 64-byte structural scanner (dispatches to SIMD unless `pure-safe` is enabled).
+#[inline(always)]
+pub fn scan_64_slice(chunk: &[u8], field_sep: u8, escape_char: u8) -> ChunkMasks {
+    debug_assert!(chunk.len() >= 64);
+    #[cfg(not(feature = "pure-safe"))]
+    {
+        assert!(chunk.len() >= 64);
+        // SAFETY: asserted `chunk.len() >= 64`.
+        unsafe { hw_scan::scan_64(chunk.as_ptr(), field_sep, escape_char) }
+    }
+    #[cfg(feature = "pure-safe")]
+    {
+        scan_64_safe(chunk, field_sep, escape_char)
+    }
+}
+
+/// Safe slice-based 64-byte header-only scanner returning `sep | \r | \n`.
+#[inline(always)]
+pub(crate) fn scan_64_struct_only_slice(chunk: &[u8], field_sep: u8) -> u64 {
+    #[cfg(not(feature = "pure-safe"))]
+    {
+        assert!(chunk.len() >= 64);
+        // SAFETY: asserted `chunk.len() >= 64`.
+        unsafe { hw_scan::scan_64_struct_only(chunk.as_ptr(), field_sep) }
+    }
+    #[cfg(feature = "pure-safe")]
+    {
+        let m = scan_64_safe(chunk, field_sep, 0);
+        m.sep | m.term
+    }
+}
+
+/// Safe slice-based plain-chunk skipper (uses 128B nibble-LUT SIMD unless `pure-safe` is enabled).
+#[inline(always)]
+pub(crate) fn skip_plain_chunks_slice(
+    input: &[u8],
+    base: usize,
+    field_sep: u8,
+    escape_char: u8,
+) -> usize {
+    #[cfg(not(feature = "pure-safe"))]
+    {
+        debug_assert!(base <= input.len());
+        // SAFETY: `base <= input.len()` and `input.as_ptr()` is valid for `input.len()` bytes.
+        unsafe { hw_scan::skip_plain_chunks(input.as_ptr(), input.len(), base, field_sep, escape_char) }
+    }
+    #[cfg(feature = "pure-safe")]
+    {
+        let _ = (input, field_sep, escape_char);
+        base
+    }
+}
+
 /// Report the active SIMD backend at runtime (for benchmark reports and diagnostics).
 pub fn simd_backend_name() -> &'static str {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(feature = "pure-safe")]
+    {
+        "pure-safe-swar-64B"
+    }
+    #[cfg(all(target_arch = "aarch64", not(feature = "pure-safe")))]
     {
         "aarch64-neon-64B"
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(feature = "pure-safe")))]
     {
         if is_x86_feature_detected!("avx512bw") {
             "x86_64-avx512bw-64B"
@@ -647,7 +734,10 @@ pub fn simd_backend_name() -> &'static str {
             "x86_64-sse2-64B"
         }
     }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(all(
+        not(feature = "pure-safe"),
+        not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))]
     {
         "scalar-64B"
     }
@@ -671,19 +761,23 @@ pub fn find_byte(needle: u8, haystack: &[u8]) -> Option<usize> {
         }
         return None;
     }
-    #[cfg(all(target_arch = "aarch64", not(kani)))]
+    #[cfg(all(target_arch = "aarch64", not(kani), not(feature = "pure-safe")))]
     {
-        unsafe { find_byte_neon(needle, haystack) }
+        unsafe { hw_find::find_byte_neon(needle, haystack) }
     }
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(kani), not(feature = "pure-safe")))]
     {
         if is_x86_feature_detected!("avx2") {
-            unsafe { find_byte_avx2(needle, haystack) }
+            unsafe { hw_find::find_byte_avx2(needle, haystack) }
         } else {
-            unsafe { find_byte_sse2(needle, haystack) }
+            unsafe { hw_find::find_byte_sse2(needle, haystack) }
         }
     }
-    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    #[cfg(any(
+        feature = "pure-safe",
+        kani,
+        not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))]
     {
         find_byte_swar(needle, haystack)
     }
@@ -704,19 +798,23 @@ pub fn find_byte2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
         }
         return None;
     }
-    #[cfg(all(target_arch = "aarch64", not(kani)))]
+    #[cfg(all(target_arch = "aarch64", not(kani), not(feature = "pure-safe")))]
     {
-        unsafe { find_byte2_neon(n1, n2, haystack) }
+        unsafe { hw_find::find_byte2_neon(n1, n2, haystack) }
     }
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(kani), not(feature = "pure-safe")))]
     {
         if is_x86_feature_detected!("avx2") {
-            unsafe { find_byte2_avx2(n1, n2, haystack) }
+            unsafe { hw_find::find_byte2_avx2(n1, n2, haystack) }
         } else {
-            unsafe { find_byte2_sse2(n1, n2, haystack) }
+            unsafe { hw_find::find_byte2_sse2(n1, n2, haystack) }
         }
     }
-    #[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    #[cfg(any(
+        feature = "pure-safe",
+        kani,
+        not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))]
     {
         find_byte2_scalar(n1, n2, haystack)
     }
@@ -755,9 +853,14 @@ pub fn find_msh(haystack: &[u8]) -> Option<usize> {
     None
 }
 
+#[cfg(not(feature = "pure-safe"))]
+mod hw_find {
+    #[cfg(target_arch = "aarch64")]
+    use super::hw_scan::{NEON_BIT_MASK, movemask_64_neon};
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
-unsafe fn find_byte_neon(needle: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte_neon(needle: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::aarch64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -804,7 +907,7 @@ unsafe fn find_byte_neon(needle: u8, haystack: &[u8]) -> Option<usize> {
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-unsafe fn find_byte2_neon(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte2_neon(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::aarch64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -858,7 +961,7 @@ unsafe fn find_byte2_neon(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn find_byte_avx2(needle: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte_avx2(needle: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::x86_64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -881,7 +984,7 @@ unsafe fn find_byte_avx2(needle: u8, haystack: &[u8]) -> Option<usize> {
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
-unsafe fn find_byte_sse2(needle: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte_sse2(needle: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::x86_64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -910,7 +1013,7 @@ unsafe fn find_byte_sse2(needle: u8, haystack: &[u8]) -> Option<usize> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn find_byte2_avx2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte2_avx2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::x86_64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -933,7 +1036,7 @@ unsafe fn find_byte2_avx2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
-unsafe fn find_byte2_sse2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
+pub(super) unsafe fn find_byte2_sse2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     use std::arch::x86_64::*;
     let ptr = haystack.as_ptr();
     let len = haystack.len();
@@ -961,7 +1064,13 @@ unsafe fn find_byte2_sse2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     None
 }
 
-#[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+} // mod hw_find
+
+#[cfg(any(
+    feature = "pure-safe",
+    kani,
+    not(any(target_arch = "aarch64", target_arch = "x86_64"))
+))]
 #[inline]
 fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
     let splat = u64::from_ne_bytes([needle; 8]);
@@ -988,7 +1097,11 @@ fn find_byte_swar(needle: u8, haystack: &[u8]) -> Option<usize> {
     None
 }
 
-#[cfg(any(kani, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[cfg(any(
+    feature = "pure-safe",
+    kani,
+    not(any(target_arch = "aarch64", target_arch = "x86_64"))
+))]
 #[inline]
 fn find_byte2_scalar(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
     haystack.iter().position(|&b| b == n1 || b == n2)

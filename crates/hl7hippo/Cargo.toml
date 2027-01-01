@@ -15,6 +15,7 @@ default = ["mllp", "fhir", "arrow"]
 mllp = ["dep:hl7hippo-mllp"]
 fhir = ["dep:hl7hippo-fhir"]
 arrow = ["dep:hl7hippo-arrow"]
+pure-safe = ["hl7hippo-core/pure-safe"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }

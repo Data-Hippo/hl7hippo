@@ -1,5 +1,7 @@
 //! `hl7hippo-arrow`: Zero-allocation parallel HL7 v2 → Apache Arrow `RecordBatch` and Parquet writer.
 
+#![forbid(unsafe_code)]
+
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -189,11 +191,9 @@ pub fn extract_to_record_batch(
             }
 
             let values_buf = Buffer::from_vec(data);
-            // SAFETY: offsets are monotonically non-decreasing, start at 0, and end at `values_buf.len()`.
-            let offset_buf = unsafe { OffsetBuffer::new_unchecked(offsets.into()) };
+            let offset_buf = OffsetBuffer::new(offsets.into());
             let null_buf = nulls.finish();
-            // SAFETY: every appended slice came from valid Rust `&str` (UTF-8).
-            let arr = unsafe { StringArray::new_unchecked(offset_buf, values_buf, null_buf) };
+            let arr = StringArray::new(offset_buf, values_buf, null_buf);
             Arc::new(arr) as ArrayRef
         })
         .collect();

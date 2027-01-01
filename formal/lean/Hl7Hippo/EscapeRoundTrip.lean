@@ -57,6 +57,9 @@ def unescape (d : Delimiters) : List UInt8 → List UInt8
       else
         b :: unescape d rest
 
+private theorem unescape_nil (d : Delimiters) : unescape d [] = [] := by
+  simp only [unescape]
+
 private theorem unescape_cons (d : Delimiters) (b : UInt8) (rest : List UInt8) :
     unescape d (b :: rest) =
       if b = d.esc then
@@ -73,12 +76,7 @@ private theorem unescape_cons (d : Delimiters) (b : UInt8) (rest : List UInt8) :
         | _ => b :: unescape d rest
       else
         b :: unescape d rest := by
-  cases rest with
-  | nil => rfl
-  | cons c rest' =>
-      cases rest' with
-      | nil => rfl
-      | cons e2 tail => rfl
+  rw [unescape.eq_2]
 
 /--
 **Theorem 6 (Escape / Unescape Lossless Round-Trip)**:
@@ -99,7 +97,7 @@ theorem unescape_escape_id (d : Delimiters) (s : List UInt8) :
   have h54_52 : (0x54 : UInt8) ≠ 0x52 := by decide
   have h54_45 : (0x54 : UInt8) ≠ 0x45 := by decide
   induction s with
-  | nil => rfl
+  | nil => simp only [escape, unescape_nil]
   | cons b rest ih =>
       simp only [escape]
       by_cases hF : b = d.field

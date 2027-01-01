@@ -1,5 +1,7 @@
 //! `hl7hippo-fhir`: Bidirectional HL7 v2 ↔ FHIR R4/R5 converter, typed parser, and validator.
 
+#![forbid(unsafe_code)]
+
 pub mod common;
 pub mod fhir_model;
 pub mod v2_to_fhir;

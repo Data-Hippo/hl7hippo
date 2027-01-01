@@ -1,5 +1,7 @@
 //! `hl7hippo-core`: SIMD-accelerated, zero-allocation HL7 v2.x parser and engine.
 
+#![cfg_attr(feature = "pure-safe", forbid(unsafe_code))]
+
 pub mod batch;
 pub mod builder;
 pub mod delimiters;
@@ -450,25 +452,25 @@ mod tests {
         for target_bit in 0..64 {
             let mut buf = [b'x'; 64];
             buf[target_bit] = b'|';
-            let m = unsafe { simd::scan_64(buf.as_ptr(), b'|', b'\\') };
+            let m = simd::scan_64_slice(&buf, b'|', b'\\');
             assert_eq!(m.sep, 1u64 << target_bit);
             assert_eq!(m.term, 0);
             assert_eq!(m.esc, 0);
 
             buf[target_bit] = b'\r';
-            let m = unsafe { simd::scan_64(buf.as_ptr(), b'|', b'\\') };
+            let m = simd::scan_64_slice(&buf, b'|', b'\\');
             assert_eq!(m.sep, 0);
             assert_eq!(m.term, 1u64 << target_bit);
             assert_eq!(m.esc, 0);
 
             buf[target_bit] = b'\n';
-            let m = unsafe { simd::scan_64(buf.as_ptr(), b'|', b'\\') };
+            let m = simd::scan_64_slice(&buf, b'|', b'\\');
             assert_eq!(m.sep, 0);
             assert_eq!(m.term, 1u64 << target_bit);
             assert_eq!(m.esc, 0);
 
             buf[target_bit] = b'\\';
-            let m = unsafe { simd::scan_64(buf.as_ptr(), b'|', b'\\') };
+            let m = simd::scan_64_slice(&buf, b'|', b'\\');
             assert_eq!(m.sep, 0);
             assert_eq!(m.term, 0);
             assert_eq!(m.esc, 1u64 << target_bit);

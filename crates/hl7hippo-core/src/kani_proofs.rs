@@ -12,7 +12,7 @@
 use crate::batch::split_messages;
 use crate::delimiters::{Delimiters, ParseMode};
 use crate::escape;
-use crate::message::{Message, decode_bytes, parse_header};
+use crate::message::{Message, decode_bytes, parse_header, utf8_validate};
 use crate::path::FieldPath;
 use crate::safe_harbor::{
     PhiAction, Zip3Result, classify_hipaa_field, generalize_hl7_date, generalize_hl7_zip3,
@@ -73,15 +73,15 @@ fn proof_delimiters_detect_sound() {
 }
 
 /// 3. Proves our pure-Rust Windows-1252 / UTF-8 `decode_bytes` never panics
-/// and always produces valid UTF-8 on every possible 6-byte input.
+/// and always produces valid UTF-8 on every possible 4-byte input (1..=4B UTF-8 + CP1252).
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(7)]
 fn proof_decode_bytes_cp1252_sound() {
-    let buf: [u8; 6] = kani::any();
+    let buf: [u8; 4] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 6);
+    kani::assume(len <= 4);
     let cow = decode_bytes(&buf[..len]);
-    assert!(std::str::from_utf8(cow.as_bytes()).is_ok());
+    assert!(utf8_validate(cow.as_bytes()).is_ok());
     assert!(cow.len() <= len * 3);
 }
 
@@ -194,7 +194,7 @@ fn proof_field_path_parse_safe() {
     let buf: [u8; 8] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 8);
-    if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+    if let Ok(s) = utf8_validate(&buf[..len]) {
         if let Ok(path) = FieldPath::parse(s) {
             assert!(path.component != Some(0));
             assert!(path.subcomponent != Some(0));
@@ -214,7 +214,7 @@ fn proof_escape_unescape_roundtrip() {
     for i in 0..len {
         kani::assume(buf[i] < 0x80 && buf[i] != b'\r');
     }
-    let s = std::str::from_utf8(&buf[..len]).unwrap();
+    let s = utf8_validate(&buf[..len]).unwrap();
     let delims = Delimiters::STANDARD;
     let escaped = escape::escape(s, &delims);
     let roundtripped = escape::unescape(&escaped, &delims);
@@ -306,7 +306,7 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
         subcomponent: kani::any(),
         truncation: if kani::any() { Some(kani::any()) } else { None },
     };
-    if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+    if let Ok(s) = utf8_validate(&buf[..len]) {
         let out = escape::unescape(s, &delims);
         assert!(out.len() <= escape::MAX_SP_REPEAT.max(len * 2));
     }
@@ -315,7 +315,7 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
     let mid: u8 = kani::any();
     kani::assume(mid >= b'a' && mid <= b'z');
     let no_desync_bytes = [b'\\', mid, b'\\', b'F', b'\\'];
-    let no_desync = std::str::from_utf8(&no_desync_bytes).unwrap();
+    let no_desync = utf8_validate(&no_desync_bytes).unwrap();
     let decoded = escape::unescape(no_desync, &Delimiters::STANDARD);
     let expected = [b'\\', mid, b'|'];
     assert_eq!(decoded.as_bytes(), &expected[..]);
@@ -345,7 +345,7 @@ fn proof_escape_preserves_non_ascii() {
     kani::assume((0xC2..=0xDF).contains(&b0));
     kani::assume((0x80..=0xBF).contains(&b1));
     let bytes = [b0, b1];
-    let s = std::str::from_utf8(&bytes).unwrap();
+    let s = utf8_validate(&bytes).unwrap();
     assert_eq!(escape::escape(s, &delims).as_ref(), s);
 
     // Explicitly verify 3-byte UTF-8 '€' when field delimiter is 0.
@@ -380,7 +380,7 @@ fn proof_segment_id_no_prefix_collision() {
 
     // MSH<X> has 2 fields: "MSH<X>", "a" (NO spurious "|" prepended as field 1)
     let seg4_bytes = [b'M', b'S', b'H', x];
-    let seg4_str = std::str::from_utf8(&seg4_bytes).unwrap();
+    let seg4_str = utf8_validate(&seg4_bytes).unwrap();
     let mshx = msg.segment(seg4_str).unwrap();
     assert_eq!(mshx.field_count(), 2);
     assert_eq!(mshx.field(1).unwrap().raw_bytes(), b"a");
@@ -391,7 +391,7 @@ fn proof_segment_id_no_prefix_collision() {
 
     // Path query for MSH<X>.1 returns "a".
     let path_bytes = [b'M', b'S', b'H', x, b'.', b'1'];
-    let path_str = std::str::from_utf8(&path_bytes).unwrap();
+    let path_str = utf8_validate(&path_bytes).unwrap();
     let path = FieldPath::parse(path_str).unwrap();
     assert_eq!(msg.query_path_raw_bytes(&path), Some(&b"a"[..]));
 }

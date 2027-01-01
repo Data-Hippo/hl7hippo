@@ -1,6 +1,8 @@
 //! `hl7hippo-mllp`: Zero-copy MLLP framing, streaming decoder, sub-microsecond header router,
 //! and sync/async TCP transport.
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 

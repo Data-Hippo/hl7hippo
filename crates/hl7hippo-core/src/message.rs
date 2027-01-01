@@ -5,14 +5,72 @@ use crate::escape;
 use crate::path::FieldPath;
 use crate::tape::{FieldSpan, Parser, SegmentEntry, Tape};
 
-/// Decode bytes to UTF-8 with inline ASCII fast path and ISO-8859-1 / Windows-1252 fallback.
+/// UTF-8 validator delegating to `std::str::from_utf8` in production, and to an exact
+/// RFC 3629 byte-by-byte validator under Kani (avoiding stdlib `align_to::<usize>()` SWAR
+/// pointer casts that cause CBMC unwinding blowups).
+#[inline(always)]
+pub(crate) fn utf8_validate(bytes: &[u8]) -> Result<&str, usize> {
+    #[cfg(not(all(kani, not(feature = "pure-safe"))))]
+    {
+        std::str::from_utf8(bytes).map_err(|e| e.valid_up_to())
+    }
+    #[cfg(all(kani, not(feature = "pure-safe")))]
+    {
+        let mut i = 0usize;
+        let len = bytes.len();
+        while i < len {
+            let b0 = bytes[i];
+            if b0 < 0x80 {
+                i += 1;
+            } else if (0xC2..=0xDF).contains(&b0) {
+                if i + 1 >= len || (bytes[i + 1] & 0xC0) != 0x80 {
+                    return Err(i);
+                }
+                i += 2;
+            } else if (0xE0..=0xEF).contains(&b0) {
+                if i + 2 >= len {
+                    return Err(i);
+                }
+                let (b1, b2) = (bytes[i + 1], bytes[i + 2]);
+                let valid_b1 = match b0 {
+                    0xE0 => (0xA0..=0xBF).contains(&b1),
+                    0xED => (0x80..=0x9F).contains(&b1),
+                    _ => (0x80..=0xBF).contains(&b1),
+                };
+                if !valid_b1 || (b2 & 0xC0) != 0x80 {
+                    return Err(i);
+                }
+                i += 3;
+            } else if (0xF0..=0xF4).contains(&b0) {
+                if i + 3 >= len {
+                    return Err(i);
+                }
+                let (b1, b2, b3) = (bytes[i + 1], bytes[i + 2], bytes[i + 3]);
+                let valid_b1 = match b0 {
+                    0xF0 => (0x90..=0xBF).contains(&b1),
+                    0xF4 => (0x80..=0x8F).contains(&b1),
+                    _ => (0x80..=0xBF).contains(&b1),
+                };
+                if !valid_b1 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
+                    return Err(i);
+                }
+                i += 4;
+            } else {
+                return Err(i);
+            }
+        }
+        // SAFETY: exact RFC 3629 UTF-8 validity checked above.
+        Ok(unsafe { std::str::from_utf8_unchecked(bytes) })
+    }
+}
+
+/// Decode bytes to UTF-8 with inline ASCII/UTF-8 fast path and ISO-8859-1 / Windows-1252 fallback.
 #[inline(always)]
 pub fn decode_bytes<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
-    if bytes.is_ascii() {
-        // SAFETY: Every ASCII byte (< 0x80) is valid UTF-8.
-        return Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) });
+    if let Ok(s) = utf8_validate(bytes) {
+        return Cow::Borrowed(s);
     }
-    decode_bytes_non_ascii(bytes)
+    decode_bytes_cp1252(bytes)
 }
 
 /// Windows-1252 (CP1252) code points for bytes `0x80..=0x9F`.
@@ -26,21 +84,16 @@ const CP1252_80_9F: [char; 32] = [
 
 #[cold]
 #[inline(never)]
-fn decode_bytes_non_ascii<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => {
-            let mut out = String::with_capacity(bytes.len() + (bytes.len() >> 2));
-            for &b in bytes {
-                if !(0x80..0xA0).contains(&b) {
-                    out.push(b as char);
-                } else {
-                    out.push(CP1252_80_9F[(b - 0x80) as usize]);
-                }
-            }
-            Cow::Owned(out)
+fn decode_bytes_cp1252<'a>(bytes: &'a [u8]) -> Cow<'a, str> {
+    let mut out = String::with_capacity(bytes.len() + (bytes.len() >> 2));
+    for &b in bytes {
+        if !(0x80..0xA0).contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push(CP1252_80_9F[(b - 0x80) as usize]);
         }
     }
+    Cow::Owned(out)
 }
 
 /// Zero-copy borrowed view over a parsed HL7 v2 message.
@@ -346,8 +399,8 @@ impl<'a, 't> Message<'a, 't> {
     pub fn to_json_string(&self) -> String {
         let mut buf = Vec::with_capacity(self.raw.len() * 2);
         self.write_json(&mut buf);
-        // SAFETY: `write_json` only writes valid UTF-8.
-        unsafe { String::from_utf8_unchecked(buf) }
+        String::from_utf8(buf)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
     }
 }
 
@@ -812,16 +865,15 @@ pub fn parse_header(raw: &[u8]) -> Result<Header<'_>, ParseError> {
     if msh2_end < len && input[msh2_end] == field_sep {
         let mut cursor = msh2_end + 1;
         let mut slot_idx = 0usize;
-        let ptr = input.as_ptr();
         let mut base = cursor;
 
         while base + 64 <= len && slot_idx < 10 {
-            let mut mask = unsafe { crate::simd::scan_64_struct_only(ptr.add(base), field_sep) };
+            let mut mask = crate::simd::scan_64_struct_only_slice(&input[base..], field_sep);
             while mask != 0 && slot_idx < 10 {
                 let bit = mask.trailing_zeros();
                 mask &= mask - 1;
                 let pos = base + bit as usize;
-                let b = unsafe { *ptr.add(pos) };
+                let b = input[pos];
                 if b == field_sep {
                     fields[slot_idx] = &input[cursor..pos];
                     slot_idx += 1;
@@ -843,7 +895,7 @@ pub fn parse_header(raw: &[u8]) -> Result<Header<'_>, ParseError> {
         if slot_idx < 10 {
             let mut pos = base;
             while pos < len && slot_idx < 10 {
-                let b = unsafe { *ptr.add(pos) };
+                let b = input[pos];
                 if b == field_sep {
                     fields[slot_idx] = &input[cursor..pos];
                     slot_idx += 1;
@@ -1087,7 +1139,7 @@ fn find_first_json_escape(bytes: &[u8]) -> Option<usize> {
     let len = bytes.len();
     let mut i = 0usize;
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "pure-safe")))]
     {
         use std::arch::aarch64::*;
         if len >= 16 {

@@ -3,6 +3,8 @@
 //! SIMD-accelerated, zero-allocation HL7 v2.x & bidirectional FHIR R4/R5 engine
 //! with streaming MLLP routing and zero-copy Apache Arrow / Parquet support.
 
+#![forbid(unsafe_code)]
+
 pub use hl7hippo_core as core;
 pub use hl7hippo_core::safe_harbor;
 pub use hl7hippo_core::{

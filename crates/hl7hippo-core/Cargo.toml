@@ -14,6 +14,7 @@ description = "SIMD-accelerated, zero-allocation HL7 v2.x parser, tape indexer, 
 default = []
 parallel = ["dep:rayon"]
 mmap = ["dep:memmap2"]
+pure-safe = []
 
 [dependencies]
 rayon = { workspace = true, optional = true }
