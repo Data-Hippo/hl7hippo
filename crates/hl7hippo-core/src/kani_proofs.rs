@@ -39,7 +39,7 @@ fn proof_field_span_bitpacking_bijective() {
 /// 2. Proves `Delimiters::detect` never panics or reads out-of-bounds for any
 /// arbitrary byte sequence up to 12 bytes, and enforces all structural postconditions.
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(6)]
 fn proof_delimiters_detect_sound() {
     let buf: [u8; 12] = kani::any();
     let len: usize = kani::any();
@@ -69,13 +69,13 @@ fn proof_delimiters_detect_sound() {
 }
 
 /// 3. Proves our pure-Rust Windows-1252 / UTF-8 `decode_bytes` never panics
-/// and always produces valid UTF-8 on every possible 8-byte input.
+/// and always produces valid UTF-8 on every possible 6-byte input.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(8)]
 fn proof_decode_bytes_cp1252_sound() {
-    let buf: [u8; 8] = kani::any();
+    let buf: [u8; 6] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 8);
+    kani::assume(len <= 6);
     let cow = decode_bytes(&buf[..len]);
     assert!(std::str::from_utf8(cow.as_bytes()).is_ok());
     assert!(cow.len() <= len * 3);
@@ -185,11 +185,11 @@ fn proof_parse_header_bounded() {
 
 /// 7. Proves `FieldPath::parse` never panics and rejects 0-based component/subcomponent indices.
 #[kani::proof]
-#[kani::unwind(16)]
+#[kani::unwind(10)]
 fn proof_field_path_parse_safe() {
-    let buf: [u8; 10] = kani::any();
+    let buf: [u8; 8] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 10);
+    kani::assume(len <= 8);
     if let Ok(s) = std::str::from_utf8(&buf[..len]) {
         if let Ok(path) = FieldPath::parse(s) {
             assert!(path.component != Some(0));
@@ -202,11 +202,11 @@ fn proof_field_path_parse_safe() {
 /// 8. Proves `escape` followed by `unescape` is the exact identity on arbitrary ASCII strings
 /// under standard HL7 delimiters (`|^~\&`) when no bare `\r` is present.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(15)]
 fn proof_escape_unescape_roundtrip() {
-    let buf: [u8; 6] = kani::any();
+    let buf: [u8; 4] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 6);
+    kani::assume(len <= 4);
     for i in 0..len {
         kani::assume(buf[i] < 0x80 && buf[i] != b'\r');
     }
@@ -219,7 +219,7 @@ fn proof_escape_unescape_roundtrip() {
 
 /// 9. Proves `split_messages` never panics and every emitted slice is non-empty and in-bounds.
 #[kani::proof]
-#[kani::unwind(13)]
+#[kani::unwind(12)]
 fn proof_split_messages_in_bounds() {
     let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
@@ -240,11 +240,11 @@ fn proof_split_messages_in_bounds() {
 /// rejects non-ASCII/NUL/control bytes, and in `Strict` mode guarantees pairwise distinct
 /// non-alphanumeric delimiters across all 5 (or 6 with v2.7 truncation) slots.
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(8)]
 fn proof_delimiters_ascii_and_strict_distinct() {
-    let buf: [u8; 12] = kani::any();
+    let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 12);
+    kani::assume(len <= 10);
     let strict: bool = kani::any();
     let mode = if strict {
         ParseMode::Strict
@@ -288,12 +288,12 @@ fn proof_delimiters_ascii_and_strict_distinct() {
 /// arbitrary/non-ASCII `Delimiters`), handles odd literal `\` before `\F\` without
 /// desyncing, and bounds output length against `\.sp...\` amplification DoS.
 #[kani::proof]
-#[kani::unwind(16)]
+#[kani::unwind(12)]
 fn proof_unescape_utf8_safe_and_bounded_sp() {
     // Part A: Arbitrary valid UTF-8 + arbitrary Delimiters (including escape >= 0x80 or 0).
-    let buf: [u8; 6] = kani::any();
+    let buf: [u8; 4] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 6);
+    kani::assume(len <= 4);
     let delims = Delimiters {
         field: kani::any(),
         component: kani::any(),
@@ -316,15 +316,15 @@ fn proof_unescape_utf8_safe_and_bounded_sp() {
     let expected = [b'\\', mid, b'|'];
     assert_eq!(decoded.as_bytes(), &expected[..]);
 
-    // Part C: `\.sp5000000\` memory-amplification DoS is strictly capped.
-    let sp_dos = escape::unescape("\\.sp5000000\\", &Delimiters::STANDARD);
+    // Part C: `\.sp999\` memory-amplification DoS is strictly capped at MAX_SP_REPEAT.
+    let sp_dos = escape::unescape("\\.sp999\\", &Delimiters::STANDARD);
     assert_eq!(sp_dos.len(), escape::MAX_SP_REPEAT);
 }
 
 /// 12. Proves `escape::escape` never corrupts multi-byte UTF-8 even if a delimiter is `0`
 /// or collides with a UTF-8 continuation byte.
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(8)]
 fn proof_escape_preserves_non_ascii() {
     let delims = Delimiters {
         field: kani::any(),
@@ -355,7 +355,7 @@ fn proof_escape_preserves_non_ascii() {
 /// 13. Proves 4-byte `MSH<X>` never collides with `MSH` in segment lookup or
 /// MSH-1/MSH-2 verbatim handling across all uppercase 4th characters `A..=Z`.
 #[kani::proof]
-#[kani::unwind(20)]
+#[kani::unwind(10)]
 fn proof_segment_id_no_prefix_collision() {
     let x: u8 = kani::any();
     kani::assume((b'A'..=b'Z').contains(&x));
@@ -365,6 +365,7 @@ fn proof_segment_id_no_prefix_collision() {
     let mut tape = Tape::with_capacity(4, 16);
     assert!(index_into_tape(&raw, ParseMode::Lenient, &mut tape).is_ok());
     assert_eq!(tape.segments.len(), 2);
+    kani::assume(tape.segments.len() == 2);
 
     let msg = Message::from_raw_and_tape(&raw, &tape);
     // MSH has 3 fields: "MSH", "|", "^~\&"

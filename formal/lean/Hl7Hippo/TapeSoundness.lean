@@ -236,9 +236,8 @@ theorem scanLoop_preserves_structure (fieldSep : UInt8) :
       cases inSeg
       · simp only [Bool.false_eq_true, ↓reduceIte]
         exact ⟨hf, hs, hff, hfc⟩
-      · simp only [↓reduceIte, List.length_append, List.length_singleton, List.map_append,
+      · simp [List.length_append, List.length_singleton, List.map_append,
           List.map_cons, List.map_nil, hf, hs, hff, hfc]
-        exact ⟨rfl, rfl, rfl, rfl⟩
   | b :: rest, n1, n2, pos1, pos2, inSeg, ss1, ss2, sf, fs1, fs2, acc1, acc2, hf, hs, hff, hfc => by
       simp only [scanLoop]
       cases (b == 0x0D || b == 0x0A)
@@ -278,12 +277,12 @@ theorem scanLoop_preserves_structure (fieldSep : UInt8) :
             (pos1 + 1) (pos2 + 1) acc2.fields.length (pos1 + 1) (pos2 + 1) acc1 acc2 hf hs hff hfc
         · simp only [↓reduceIte]
           have hflen :
-              (acc1.fields ++ [{ start := fs1, stop := pos1 }]).length =
-              (acc2.fields ++ [{ start := fs2, stop := pos2 }]).length := by
+              (acc1.fields ++ [FieldSpan.mk fs1 pos1]).length =
+              (acc2.fields ++ [FieldSpan.mk fs2 pos2]).length := by
             simp only [List.length_append, List.length_singleton, hf]
           rw [hflen]
           apply scanLoop_preserves_structure fieldSep rest n1 n2 (pos1 + 1) (pos2 + 1) false
-            (pos1 + 1) (pos2 + 1) (acc2.fields ++ [{ start := fs2, stop := pos2 }]).length
+            (pos1 + 1) (pos2 + 1) (acc2.fields ++ [FieldSpan.mk fs2 pos2]).length
             (pos1 + 1) (pos2 + 1)
           · exact hflen
           · simp only [List.length_append, List.length_singleton, hs]

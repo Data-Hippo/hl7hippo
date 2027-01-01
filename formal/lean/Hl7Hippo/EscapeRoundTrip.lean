@@ -82,39 +82,39 @@ theorem unescape_escape_id (d : Delimiters) (s : List UInt8) :
       by_cases hF : b = d.field
       · subst hF
         simp only [if_pos rfl, List.cons_append, List.nil_append]
-        rw [unescape]
+        unfold unescape
         dsimp only
         simp only [if_pos rfl, ih]
       · simp only [if_neg hF]
         by_cases hS : b = d.comp
         · subst hS
           simp only [if_pos rfl, List.cons_append, List.nil_append]
-          rw [unescape]
+          unfold unescape
           dsimp only
           simp only [if_pos rfl, if_neg h53_46, ih]
         · simp only [if_neg hS]
           by_cases hR : b = d.rep
           · subst hR
             simp only [if_pos rfl, List.cons_append, List.nil_append]
-            rw [unescape]
+            unfold unescape
             dsimp only
             simp only [if_pos rfl, if_neg h52_46, if_neg h52_53, ih]
           · simp only [if_neg hR]
             by_cases hE : b = d.esc
             · subst hE
               simp only [if_pos rfl, List.cons_append, List.nil_append]
-              rw [unescape]
+              unfold unescape
               dsimp only
               simp only [if_pos rfl, if_neg h45_46, if_neg h45_53, if_neg h45_52, ih]
             · simp only [if_neg hE]
               by_cases hT : b = d.sub
               · subst hT
                 simp only [if_pos rfl, List.cons_append, List.nil_append]
-                rw [unescape]
+                unfold unescape
                 dsimp only
                 simp only [if_pos rfl, if_neg h54_46, if_neg h54_53, if_neg h54_52, if_neg h54_45, ih]
               · simp only [if_neg hT]
-                rw [unescape]
+                unfold unescape
                 simp only [if_neg hE, ih]
 
 /--
@@ -130,13 +130,15 @@ theorem unescape_no_desync_after_literal_esc
     (hbF : b ≠ 0x46) (hbS : b ≠ 0x53) (hbR : b ≠ 0x52) (hbE : b ≠ 0x45) (hbT : b ≠ 0x54) :
     unescape d (d.esc :: b :: d.esc :: 0x46 :: d.esc :: tail) =
     d.esc :: b :: d.field :: unescape d tail := by
-  rw [unescape]
+  unfold unescape
   dsimp only
   simp only [if_pos rfl, if_neg hbF, if_neg hbS, if_neg hbR, if_neg hbE, if_neg hbT]
-  rw [unescape]
+  congr 1
+  unfold unescape
   dsimp only
   simp only [if_neg hb_esc]
-  rw [unescape]
+  congr 1
+  unfold unescape
   dsimp only
   simp only [if_pos rfl]
 
