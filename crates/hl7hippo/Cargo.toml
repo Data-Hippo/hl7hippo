@@ -11,16 +11,24 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["mllp", "fhir", "arrow", "vault"]
+# Minimal 0.1.x-compatible defaults: zero TLS/C crypto, zero Postgres, zero PQ vault bloat.
+default = ["mllp", "fhir", "arrow"]
 mllp = ["dep:hl7hippo-mllp"]
+tls = ["mllp", "hl7hippo-mllp/tls"]
+tls-async = ["tls", "hl7hippo-mllp/tls-async"]
 fhir = ["dep:hl7hippo-fhir"]
 arrow = ["dep:hl7hippo-arrow"]
+lakehouse = ["arrow", "hl7hippo-arrow/lakehouse"]
 vault = ["dep:hl7hippo-vault"]
+vault-arrow = ["arrow", "vault", "hl7hippo-arrow/vault"]
+postgres = ["hl7hippo-vault?/postgres", "hl7hippo-arrow?/postgres"]
+postgres-tls = ["postgres", "tls-async", "hl7hippo-vault?/postgres-tls", "hl7hippo-arrow?/postgres-tls"]
+full = ["mllp", "tls-async", "fhir", "arrow", "lakehouse", "vault", "vault-arrow", "postgres-tls"]
 pure-safe = ["hl7hippo-core/pure-safe"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
-hl7hippo-mllp = { workspace = true, features = ["async", "tls", "tls-async"], optional = true }
+hl7hippo-mllp = { workspace = true, features = ["async"], optional = true }
 hl7hippo-fhir = { workspace = true, optional = true }
 hl7hippo-arrow = { workspace = true, optional = true }
 hl7hippo-vault = { workspace = true, optional = true }

@@ -2,21 +2,27 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "lakehouse")]
 pub mod delta;
+#[cfg(feature = "lakehouse")]
 pub mod iceberg;
 pub mod postgres_sink;
 pub mod sinks;
 #[cfg(feature = "vault")]
 pub mod tokenized;
 
+#[cfg(feature = "lakehouse")]
 pub use delta::{DeltaCommit, write_delta};
+#[cfg(feature = "lakehouse")]
 pub use iceberg::{IcebergCommit, write_iceberg};
 pub use postgres_sink::{format_pg_table_name, postgres_table_ddl};
 #[cfg(feature = "postgres")]
 pub use postgres_sink::write_postgres;
 #[cfg(all(feature = "postgres", feature = "vault", feature = "postgres-tls"))]
 pub use postgres_sink::write_postgres_tls;
-pub use sinks::{SinkFormat, WriteMode, write_json, write_ndjson};
+pub use sinks::{SinkFormat, WriteMode};
+#[cfg(feature = "lakehouse")]
+pub use sinks::{write_json, write_ndjson};
 #[cfg(feature = "vault")]
 pub use tokenized::{
     TokenizedSplitBatch, extract_tokenized_to_record_batch, vault_records_to_record_batch,
@@ -63,6 +69,7 @@ impl ColumnSpec {
 
 /// Errors produced during Arrow, Parquet, Iceberg, Delta, JSON, or PostgreSQL extraction.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ArrowExtractError {
     Parse(ParseError),
     Arrow(ArrowError),
@@ -293,6 +300,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
+    #[cfg(feature = "lakehouse")]
     #[test]
     fn writes_json_ndjson_delta_iceberg_and_pg_ddl() {
         let m1: &[u8] = b"MSH|^~\\&|A|B|C|D|20260101||ORU^R01|M1|P|2.5\rPID|1||MRN1||DOE^JANE||19840719|F\rOBX|1|NM|RVU||1.5\r";

@@ -8,12 +8,13 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Zero-copy Apache Arrow, Parquet, Iceberg, Delta Lake, JSON/NDJSON, and PQ-TLS PostgreSQL batch extraction & tokenized sink engine for HL7 v2."
+description = "Zero-copy Apache Arrow, Parquet, and opt-in Iceberg, Delta Lake, JSON/NDJSON, and PQ-TLS PostgreSQL batch extraction & tokenized sink engine for HL7 v2."
 
 [features]
-default = ["postgres", "postgres-tls", "vault"]
+default = []
+lakehouse = ["dep:serde_json", "dep:getrandom"]
 postgres = ["dep:postgres"]
-postgres-tls = ["postgres", "vault", "dep:hl7hippo-mllp"]
+postgres-tls = ["postgres", "vault", "hl7hippo-vault/postgres-tls", "dep:hl7hippo-mllp"]
 vault = ["dep:hl7hippo-vault"]
 
 [dependencies]
@@ -25,7 +26,6 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 parquet.workspace = true
 rayon.workspace = true
-serde = { workspace = true }
-serde_json = { workspace = true }
-getrandom = "0.2"
+serde_json = { workspace = true, optional = true }
+getrandom = { version = "0.2", optional = true }
 postgres = { version = "0.19", optional = true }

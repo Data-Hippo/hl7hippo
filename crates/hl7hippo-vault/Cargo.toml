@@ -11,7 +11,7 @@ keywords = ["hl7", "hipaa", "tokenization", "post-quantum", "privacy"]
 categories = ["cryptography", "science", "database"]
 
 [features]
-default = ["postgres", "postgres-tls"]
+default = []
 postgres = ["dep:postgres"]
 postgres-tls = ["postgres", "dep:hl7hippo-mllp", "dep:tokio", "dep:tokio-rustls", "dep:rustls-pki-types"]
 

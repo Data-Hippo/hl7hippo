@@ -746,7 +746,6 @@ dependencies = [
  "parquet",
  "postgres",
  "rayon",
- "serde",
  "serde_json",
 ]
 

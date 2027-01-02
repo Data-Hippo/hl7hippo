@@ -1,11 +1,18 @@
 //! JSON, NDJSON, Delta Lake, Apache Iceberg v2, and PostgreSQL multi-destination sinks.
 
+#[cfg(feature = "lakehouse")]
 use std::fs::File;
+#[cfg(feature = "lakehouse")]
 use std::io::{BufWriter, Write};
+#[cfg(feature = "lakehouse")]
 use std::path::Path;
 
-use arrow_array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array, UInt64Array};
+#[cfg(any(feature = "lakehouse", feature = "postgres"))]
+use arrow_array::{Array, Int64Array, StringArray, UInt32Array, UInt64Array};
+#[cfg(feature = "lakehouse")]
+use arrow_array::RecordBatch;
 
+#[cfg(feature = "lakehouse")]
 use crate::ArrowExtractError;
 
 /// Destination format for analytical or encrypted vault batches.
@@ -41,6 +48,7 @@ pub enum WriteMode {
 }
 
 /// Extract a cell value from a supported Arrow column as `Option<String>`.
+#[cfg(feature = "postgres")]
 pub(crate) fn cell_as_string(col: &dyn Array, row: usize) -> Option<String> {
     if col.is_null(row) {
         return None;
@@ -60,6 +68,7 @@ pub(crate) fn cell_as_string(col: &dyn Array, row: usize) -> Option<String> {
     None
 }
 
+#[cfg(feature = "lakehouse")]
 fn write_json_cell<W: Write>(w: &mut W, col: &dyn Array, row: usize) -> Result<(), ArrowExtractError> {
     if col.is_null(row) {
         w.write_all(b"null")?;
@@ -87,6 +96,7 @@ fn write_json_cell<W: Write>(w: &mut W, col: &dyn Array, row: usize) -> Result<(
 }
 
 /// Write an Arrow `RecordBatch` as a JSON array (`[{...}, ...]`) to disk.
+#[cfg(feature = "lakehouse")]
 pub fn write_json<P: AsRef<Path>>(batch: &RecordBatch, path: P) -> Result<(), ArrowExtractError> {
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(64 * 1024, file);
@@ -126,6 +136,7 @@ pub fn write_json<P: AsRef<Path>>(batch: &RecordBatch, path: P) -> Result<(), Ar
 }
 
 /// Write an Arrow `RecordBatch` as newline-delimited JSON (NDJSON / JSON Lines) to disk.
+#[cfg(feature = "lakehouse")]
 pub fn write_ndjson<P: AsRef<Path>>(batch: &RecordBatch, path: P) -> Result<(), ArrowExtractError> {
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(64 * 1024, file);
@@ -155,6 +166,7 @@ pub fn write_ndjson<P: AsRef<Path>>(batch: &RecordBatch, path: P) -> Result<(), 
 }
 
 /// Generate a random UUID v4 string without extra dependencies.
+#[cfg(feature = "lakehouse")]
 pub(crate) fn random_uuid_v4() -> Result<String, ArrowExtractError> {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b)
@@ -167,6 +179,7 @@ pub(crate) fn random_uuid_v4() -> Result<String, ArrowExtractError> {
     ))
 }
 
+#[cfg(feature = "lakehouse")]
 pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

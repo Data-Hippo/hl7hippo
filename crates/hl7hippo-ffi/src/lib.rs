@@ -1496,6 +1496,7 @@ pub extern "C" fn hl7_simd_backend() -> *const c_char {
         "x86_64-avx512bw-64B" => c"x86_64-avx512bw-64B".as_ptr(),
         "x86_64-avx2-64B" => c"x86_64-avx2-64B".as_ptr(),
         "x86_64-sse2-64B" => c"x86_64-sse2-64B".as_ptr(),
+        "pure-safe-swar-64B" => c"pure-safe-swar-64B".as_ptr(),
         _ => c"scalar-64B".as_ptr(),
     }
 }

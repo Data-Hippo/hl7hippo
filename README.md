@@ -199,21 +199,37 @@ maturin develop --release
 
 ### Rust (Edition 2021, MSRV 1.89)
 
-Add the umbrella crate (all features enabled by default: `mllp`, `fhir`, `arrow`):
+Add the umbrella crate (minimal `0.1.x`-compatible defaults: `mllp`, `fhir`, `arrow` — **zero** TLS, Postgres, or PQ crypto dependencies pulled in unless opted in):
 
 ```toml
 [dependencies]
-hl7hippo = "0.1"
+hl7hippo = "0.2"
 ```
 
-For regulated environments requiring compiler-enforced **zero `unsafe`** (`#![forbid(unsafe_code)]` across `hl7hippo`, `hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, and `hl7hippo-arrow`) using our formally verified **64-bit SWAR** engine (**1,786 MiB/s 1-core / 10,517 MiB/s 16-core** on `small_adt`, **4,397 MiB/s 1-core / 13,902 MiB/s 16-core** on `large_oru`, **66 ns** `parse_header`, **0.0 allocs/msg** — still **20×–66× faster** than every peer Rust parser):
+Opt in strictly to the capabilities your deployment needs:
 
 ```toml
 [dependencies]
-hl7hippo = { version = "0.1", features = ["pure-safe"] }
+# Pick only what you need (zero bloat for unused modules):
+#   tls          -> sync PQ-TLS 1.3 (X25519MLKEM768) MLLPS & HTTPS
+#   tls-async    -> async Tokio PQ-TLS 1.3 MLLPS
+#   vault        -> PQ PII Vault (ML-KEM-1024 + ML-DSA-65) & Layer-7 PQ Envelopes
+#   vault-arrow  -> split-sink tokenized Arrow batches
+#   lakehouse    -> Apache Iceberg v2, Delta Lake, JSON & NDJSON sinks
+#   postgres     -> pure-Rust PostgreSQL vault & COPY sink
+#   postgres-tls -> PQ-TLS 1.3 PostgreSQL vault & COPY sink
+#   full         -> all of the above
+hl7hippo = { version = "0.2", features = ["tls-async", "vault"] }
 ```
 
-Or depend on individual subcrates (`hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`) with fine-grained feature flags (`parallel`, `mmap`, `async`, `pure-safe`).
+For regulated environments requiring compiler-enforced **zero `unsafe`** (`#![forbid(unsafe_code)]` across `hl7hippo`, `hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`, and `hl7hippo-vault`) using our formally verified **64-bit SWAR** engine (**1,786 MiB/s 1-core / 10,517 MiB/s 16-core** on `small_adt`, **4,397 MiB/s 1-core / 13,902 MiB/s 16-core** on `large_oru`, **66 ns** `parse_header`, **0.0 allocs/msg** — still **20×–66× faster** than every peer Rust parser):
+
+```toml
+[dependencies]
+hl7hippo = { version = "0.2", features = ["pure-safe"] }
+```
+
+Or depend on individual subcrates (`hl7hippo-core` with **0 dependencies**, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`, `hl7hippo-vault`) with fine-grained feature flags.
 
 ---
 
