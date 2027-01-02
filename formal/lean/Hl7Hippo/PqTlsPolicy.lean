@@ -247,6 +247,7 @@ theorem replay_highest_monotone (w w' : ReplayWindow) (seq : Nat)
   · split at h
     · injection h with hw
       subst hw
+      dsimp only
       omega
     · split at h
       · contradiction
@@ -254,6 +255,7 @@ theorem replay_highest_monotone (w w' : ReplayWindow) (seq : Nat)
         · contradiction
         · injection h with hw
           subst hw
+          dsimp only
           omega
 
 /-- Theorem 10 (No Duplicate Acceptance): Once `seq` is accepted, any immediate replay
@@ -311,8 +313,6 @@ theorem replay_prior_seen_rejected (w w' : ReplayWindow) (seq s : Nat)
     · omega
     · split
       · rfl
-      · split
-        · rfl
-        · contradiction
+      · simp [hs_in_new]
 
 end Hl7Hippo.PqTlsPolicy
