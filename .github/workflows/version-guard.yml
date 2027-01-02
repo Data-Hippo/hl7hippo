@@ -52,7 +52,7 @@ jobs:
           }
 
           function extractInternalDepVersions(cargoToml) {
-            const crates = ['hl7hippo-core', 'hl7hippo-mllp', 'hl7hippo-fhir', 'hl7hippo-arrow'];
+            const crates = ['hl7hippo-core', 'hl7hippo-mllp', 'hl7hippo-fhir', 'hl7hippo-arrow', 'hl7hippo-vault'];
             const out = {};
             for (const name of crates) {
               const re = new RegExp(`^${name}\\s*=\\s*\\{[^\\n]*version\\s*=\\s*"([^"]+)"`, 'm');

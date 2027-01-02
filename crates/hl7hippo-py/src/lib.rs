@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use std::ffi::CString;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
-use arrow_array::{Array, RecordBatch, RecordBatchReader, StringArray, StructArray};
+use arrow_array::{
+    Array, Int64Array, RecordBatch, RecordBatchReader, StringArray, StructArray, UInt32Array,
+    UInt64Array,
+};
 use arrow_data::ffi::FFI_ArrowArray;
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, SchemaRef};
@@ -12,7 +15,11 @@ use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyList, PyString, PyTuple};
 
-use hl7hippo_arrow::{ColumnSpec, archive_to_parquet, extract_to_record_batch, write_parquet};
+use hl7hippo_arrow::{
+    ColumnSpec, WriteMode, archive_to_parquet, extract_to_record_batch,
+    extract_tokenized_to_record_batch, postgres_table_ddl, vault_records_to_record_batch,
+    write_delta, write_iceberg, write_json, write_ndjson, write_parquet, write_postgres,
+};
 use hl7hippo_core::tape::index_into_tape;
 use hl7hippo_core::{
     AckCode, FieldPath, Message, MessageBuilder, ParseMode, Parser, SafeHarborAudit,
@@ -24,6 +31,11 @@ use hl7hippo_fhir::{
     validate_fhir_json, write_fhir_bundle_json,
 };
 use hl7hippo_mllp::{HeaderRouter, MllpStreamDecoder, RouteRule, frame};
+use hl7hippo_vault::{
+    InMemoryVault, PostgresVault, PqKemKeypair, PqSigningKeypair, ReIdAuditReceipt, ReIdContext,
+    TokenVaultStore, TokenizationSchema, TokenizeAudit, detokenize_hl7, postgres_governed_view_ddl,
+    postgres_vault_ddl, tokenize_hl7,
+};
 
 thread_local! {
     static TLS_TAPE: RefCell<Tape> = RefCell::new(Tape::with_capacity(64, 512));
@@ -599,26 +611,128 @@ impl PyArrowBatch {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// Materialize into a Python dict of `{column_name: list[str | None]}`.
+    /// Write directly to a UTF-8 JSON array file (`[{...}, ...]`) from Rust (GIL released).
+    pub fn to_json(&self, py: Python<'_>, path: &str) -> PyResult<()> {
+        let batch = self.batch.clone();
+        let path_owned = path.to_string();
+        py.allow_threads(move || write_json(&batch, &path_owned))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Write directly to newline-delimited JSON (NDJSON / JSONL) from Rust (GIL released).
+    pub fn to_ndjson(&self, py: Python<'_>, path: &str) -> PyResult<()> {
+        let batch = self.batch.clone();
+        let path_owned = path.to_string();
+        py.allow_threads(move || write_ndjson(&batch, &path_owned))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Write directly to a spec-compliant Delta Lake table directory (`mode`: `"append"` or `"overwrite"`).
+    #[pyo3(signature = (table_dir, mode = "append"))]
+    pub fn to_delta<'py>(
+        &self,
+        py: Python<'py>,
+        table_dir: &str,
+        mode: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let wmode = parse_write_mode(mode)?;
+        let batch = self.batch.clone();
+        let dir = table_dir.to_string();
+        let commit = py
+            .allow_threads(move || write_delta(&batch, &dir, wmode))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let d = PyDict::new(py);
+        d.set_item("table_dir", commit.table_dir.to_string_lossy().to_string())?;
+        d.set_item("version", commit.version)?;
+        d.set_item("data_file", commit.data_file)?;
+        d.set_item("num_rows", commit.num_rows)?;
+        d.set_item("file_size_bytes", commit.file_size_bytes)?;
+        Ok(d)
+    }
+
+    /// Write directly to a spec-compliant Apache Iceberg v2 table directory (`mode`: `"append"` or `"overwrite"`).
+    #[pyo3(signature = (table_dir, mode = "append"))]
+    pub fn to_iceberg<'py>(
+        &self,
+        py: Python<'py>,
+        table_dir: &str,
+        mode: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let wmode = parse_write_mode(mode)?;
+        let batch = self.batch.clone();
+        let dir = table_dir.to_string();
+        let commit = py
+            .allow_threads(move || write_iceberg(&batch, &dir, wmode))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let d = PyDict::new(py);
+        d.set_item("table_dir", commit.table_dir.to_string_lossy().to_string())?;
+        d.set_item("metadata_version", commit.metadata_version)?;
+        d.set_item("snapshot_id", commit.snapshot_id)?;
+        d.set_item("metadata_file", commit.metadata_file.to_string_lossy().to_string())?;
+        d.set_item("data_file", commit.data_file.to_string_lossy().to_string())?;
+        d.set_item("num_rows", commit.num_rows)?;
+        d.set_item("file_size_bytes", commit.file_size_bytes)?;
+        Ok(d)
+    }
+
+    /// Stream rows directly into a PostgreSQL table via `COPY ... FROM STDIN (FORMAT csv)`.
+    #[pyo3(signature = (conn_url, table_name, create_table = true))]
+    pub fn to_postgres(
+        &self,
+        py: Python<'_>,
+        conn_url: &str,
+        table_name: &str,
+        create_table: bool,
+    ) -> PyResult<usize> {
+        let batch = self.batch.clone();
+        let url = conn_url.to_string();
+        let tbl = table_name.to_string();
+        py.allow_threads(move || write_postgres(&batch, &url, &tbl, create_table))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Return the safe `CREATE TABLE IF NOT EXISTS` PostgreSQL DDL matching this Arrow batch schema.
+    pub fn postgres_ddl(&self, table_name: &str) -> PyResult<String> {
+        postgres_table_ddl(self.batch.schema().as_ref(), table_name)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Materialize into a Python dict of `{column_name: list[str | int | None]}`.
     pub fn to_pydict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);
         let schema = self.batch.schema();
         for (ci, field) in schema.fields().iter().enumerate() {
-            let arr = self
-                .batch
-                .column(ci)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| PyRuntimeError::new_err("expected Utf8 Arrow column"))?;
-            let mut vals: Vec<Option<&str>> = Vec::with_capacity(arr.len());
-            for i in 0..arr.len() {
-                if arr.is_null(i) {
-                    vals.push(None);
-                } else {
-                    vals.push(Some(arr.value(i)));
+            let col = self.batch.column(ci);
+            if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
+                let mut vals: Vec<Option<&str>> = Vec::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    vals.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
                 }
+                dict.set_item(field.name(), vals)?;
+            } else if let Some(arr) = col.as_any().downcast_ref::<UInt32Array>() {
+                let mut vals: Vec<Option<u32>> = Vec::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    vals.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
+                }
+                dict.set_item(field.name(), vals)?;
+            } else if let Some(arr) = col.as_any().downcast_ref::<UInt64Array>() {
+                let mut vals: Vec<Option<u64>> = Vec::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    vals.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
+                }
+                dict.set_item(field.name(), vals)?;
+            } else if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
+                let mut vals: Vec<Option<i64>> = Vec::with_capacity(arr.len());
+                for i in 0..arr.len() {
+                    vals.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
+                }
+                dict.set_item(field.name(), vals)?;
+            } else {
+                return Err(PyRuntimeError::new_err(format!(
+                    "unsupported Arrow column type for to_pydict: {:?}",
+                    field.data_type()
+                )));
             }
-            dict.set_item(field.name(), vals)?;
         }
         Ok(dict)
     }
@@ -1138,6 +1252,393 @@ fn simd_backend() -> &'static str {
     simd_backend_name()
 }
 
+fn parse_write_mode(mode: &str) -> PyResult<WriteMode> {
+    match mode.to_ascii_lowercase().as_str() {
+        "append" => Ok(WriteMode::Append),
+        "overwrite" => Ok(WriteMode::Overwrite),
+        _ => Err(PyValueError::new_err(format!(
+            "unsupported write mode `{mode}` (expected 'append' or 'overwrite')"
+        ))),
+    }
+}
+
+fn build_tokenization_schema(
+    granularity: &str,
+    safe_harbor: bool,
+    reference_year: u16,
+    extra_fields: Option<Vec<(String, String, String)>>,
+) -> PyResult<TokenizationSchema> {
+    let mut schema = match granularity.to_ascii_lowercase().as_str() {
+        "entity" | "hybrid" | "clinical" => TokenizationSchema::hl7_clinical_default(),
+        "field" => TokenizationSchema::field_level_default(),
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unsupported granularity `{granularity}` (expected 'entity' or 'field')"
+            )));
+        }
+    };
+    schema.apply_safe_harbor_generalization = safe_harbor;
+    schema.reference_year = reference_year;
+    if let Some(extras) = extra_fields {
+        for (name, path, prefix) in extras {
+            schema = schema.with_field_rule(name, path, prefix);
+        }
+    }
+    schema
+        .validate()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(schema)
+}
+
+fn tokenize_audit_to_pydict<'py>(
+    py: Python<'py>,
+    audit: TokenizeAudit,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("messages_processed", audit.messages_processed)?;
+    d.set_item("entities_tokenized", audit.entities_tokenized)?;
+    d.set_item("fields_tokenized", audit.fields_tokenized)?;
+    d.set_item("tokens_created", audit.tokens_created)?;
+    d.set_item("tokens_reused", audit.tokens_reused)?;
+    d.set_item("dates_generalized", audit.dates_generalized)?;
+    d.set_item("zips_generalized", audit.zips_generalized)?;
+    d.set_item("fields_redacted", audit.fields_redacted)?;
+    Ok(d)
+}
+
+fn receipt_to_pydict<'py>(py: Python<'py>, r: &ReIdAuditReceipt) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("receipt_id", &r.receipt_id)?;
+    d.set_item("timestamp_epoch_ms", r.timestamp_epoch_ms)?;
+    d.set_item("tenant_id", &r.tenant_id)?;
+    d.set_item("actor", &r.actor)?;
+    d.set_item("purpose", &r.purpose)?;
+    d.set_item("tokens_accessed", &r.tokens_accessed)?;
+    d.set_item("record_count", r.record_count)?;
+    d.set_item("signer_key_id", &r.signer_key_id)?;
+    d.set_item("signature_algorithm", &r.signature_algorithm)?;
+    d.set_item("ml_dsa_65_sig_hex", &r.ml_dsa_65_sig_hex)?;
+    d.set_item("ed25519_sig_hex", &r.ed25519_sig_hex)?;
+    Ok(d)
+}
+
+fn pydict_to_receipt(d: &Bound<'_, PyDict>) -> PyResult<ReIdAuditReceipt> {
+    let get_str = |k: &str| -> PyResult<String> {
+        d.get_item(k)?
+            .ok_or_else(|| PyKeyError::new_err(format!("missing receipt key `{k}`")))?
+            .extract()
+    };
+    let ts: u64 = d
+        .get_item("timestamp_epoch_ms")?
+        .ok_or_else(|| PyKeyError::new_err("missing `timestamp_epoch_ms`"))?
+        .extract()?;
+    let tokens: Vec<String> = d
+        .get_item("tokens_accessed")?
+        .ok_or_else(|| PyKeyError::new_err("missing `tokens_accessed`"))?
+        .extract()?;
+    let rc: usize = d
+        .get_item("record_count")?
+        .ok_or_else(|| PyKeyError::new_err("missing `record_count`"))?
+        .extract()?;
+    Ok(ReIdAuditReceipt {
+        receipt_id: get_str("receipt_id")?,
+        timestamp_epoch_ms: ts,
+        tenant_id: get_str("tenant_id")?,
+        actor: get_str("actor")?,
+        purpose: get_str("purpose")?,
+        tokens_accessed: tokens,
+        record_count: rc,
+        signer_key_id: get_str("signer_key_id")?,
+        signature_algorithm: get_str("signature_algorithm")?,
+        ml_dsa_65_sig_hex: get_str("ml_dsa_65_sig_hex")?,
+        ed25519_sig_hex: get_str("ed25519_sig_hex")?,
+    })
+}
+
+/// Post-Quantum PII Tokenization Vault (ML-KEM-1024 + X25519 KEK, AES-256-GCM-SIV,
+/// HMAC-SHA3-256 blind index, ML-DSA-65 + Ed25519 signed audit receipts).
+///
+/// Uses an in-memory encrypted store by default, or connects directly to PostgreSQL
+/// when `postgres_url` is provided.
+#[pyclass(name = "TokenVault")]
+pub struct PyTokenVault {
+    store: Box<dyn TokenVaultStore>,
+    kek_public_json: String,
+    verifying_key_json: String,
+}
+
+#[pymethods]
+impl PyTokenVault {
+    #[new]
+    #[pyo3(signature = (postgres_url = None, schema_name = "vault", init_schema = true))]
+    pub fn new(
+        postgres_url: Option<&str>,
+        schema_name: &str,
+        init_schema: bool,
+    ) -> PyResult<Self> {
+        let kek = PqKemKeypair::generate().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let signing =
+            PqSigningKeypair::generate().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let kek_public_json = serde_json::to_string(&kek.public_key())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let verifying_key_json = serde_json::to_string(&signing.verifying_key())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+
+        let store: Box<dyn TokenVaultStore> = match postgres_url {
+            Some(url) => Box::new(
+                PostgresVault::connect(url, schema_name, kek, signing, init_schema)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+            ),
+            None => Box::new(InMemoryVault::new(kek, signing)),
+        };
+
+        Ok(Self {
+            store,
+            kek_public_json,
+            verifying_key_json,
+        })
+    }
+
+    /// JSON representation of the hybrid FIPS 203 ML-KEM-1024 + X25519 public KEK.
+    pub fn kek_public_key_json(&self) -> &str {
+        &self.kek_public_json
+    }
+
+    /// JSON representation of the hybrid FIPS 204 ML-DSA-65 + Ed25519 audit verifying key.
+    pub fn audit_verifying_key_json(&self) -> &str {
+        &self.verifying_key_json
+    }
+
+    /// Verify BOTH the FIPS 204 ML-DSA-65 and Ed25519 signatures on a re-identification receipt.
+    pub fn verify_receipt(&self, receipt: &Bound<'_, PyDict>) -> PyResult<bool> {
+        let parsed = pydict_to_receipt(receipt)?;
+        self.store
+            .audit_verifying_key()
+            .verify_receipt(&parsed)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Export all encrypted vault records for `tenant_id` as an `ArrowBatch`
+    /// (writable directly to Parquet, Iceberg, Delta Lake, JSON/NDJSON, or PostgreSQL).
+    pub fn export_vault_batch(&self, tenant_id: &str) -> PyResult<PyArrowBatch> {
+        let records = self
+            .store
+            .export_encrypted_records(tenant_id)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let batch = vault_records_to_record_batch(&records)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyArrowBatch { batch })
+    }
+
+    /// Return production PostgreSQL DDL for the vault tables and Row-Level Security policies.
+    #[staticmethod]
+    #[pyo3(signature = (schema_name = "vault"))]
+    pub fn postgres_ddl(schema_name: &str) -> PyResult<String> {
+        postgres_vault_ddl(schema_name).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Return governed PostgreSQL view DDL joining a tokenized analytical table with the vault.
+    #[staticmethod]
+    #[pyo3(signature = (view_schema, view_name, analytical_schema, analytical_table, vault_schema = "vault", token_column = "patient_token"))]
+    pub fn governed_view_ddl(
+        view_schema: &str,
+        view_name: &str,
+        analytical_schema: &str,
+        analytical_table: &str,
+        vault_schema: &str,
+        token_column: &str,
+    ) -> PyResult<String> {
+        postgres_governed_view_ddl(
+            view_schema,
+            view_name,
+            analytical_schema,
+            analytical_table,
+            vault_schema,
+            token_column,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
+/// Tokenize a single HL7 v2 message into `(tokenized_bytes, info_dict)` using a post-quantum `TokenVault`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    data,
+    vault,
+    tenant_id,
+    granularity = "entity",
+    safe_harbor = true,
+    reference_year = 2027,
+    extra_fields = None,
+    strict = false,
+))]
+fn tokenize<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    vault: &PyTokenVault,
+    tenant_id: &str,
+    granularity: &str,
+    safe_harbor: bool,
+    reference_year: u16,
+    extra_fields: Option<Vec<(String, String, String)>>,
+    strict: bool,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let schema = build_tokenization_schema(granularity, safe_harbor, reference_year, extra_fields)?;
+    let mode = if strict {
+        ParseMode::Strict
+    } else {
+        ParseMode::Lenient
+    };
+    let res = with_input_bytes(data, |bytes| {
+        tokenize_hl7(bytes, tenant_id, &schema, vault.store.as_ref(), mode)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    })?;
+
+    let info = PyDict::new(py);
+    let ent_dict = PyDict::new(py);
+    for (k, v) in res.entity_tokens {
+        ent_dict.set_item(k, v)?;
+    }
+    let fld_dict = PyDict::new(py);
+    for (k, v) in res.field_tokens {
+        fld_dict.set_item(k, v)?;
+    }
+    info.set_item("entity_tokens", ent_dict)?;
+    info.set_item("field_tokens", fld_dict)?;
+    info.set_item("audit", tokenize_audit_to_pydict(py, res.audit)?)?;
+    Ok((PyBytes::new(py, &res.tokenized_hl7), info))
+}
+
+/// Governed re-identification: restore PHI for an authorized tenant and emit a post-quantum signed audit receipt.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    tokenized_data,
+    vault,
+    tenant_id,
+    actor,
+    purpose,
+    granularity = "entity",
+    extra_fields = None,
+    strict = false,
+))]
+fn detokenize<'py>(
+    py: Python<'py>,
+    tokenized_data: &Bound<'py, PyAny>,
+    vault: &PyTokenVault,
+    tenant_id: &str,
+    actor: &str,
+    purpose: &str,
+    granularity: &str,
+    extra_fields: Option<Vec<(String, String, String)>>,
+    strict: bool,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+    let schema = build_tokenization_schema(granularity, false, 2027, extra_fields)?;
+    let mode = if strict {
+        ParseMode::Strict
+    } else {
+        ParseMode::Lenient
+    };
+    let ctx = ReIdContext {
+        tenant_id: tenant_id.to_string(),
+        actor: actor.to_string(),
+        purpose: purpose.to_string(),
+    };
+    let res = with_input_bytes(tokenized_data, |bytes| {
+        detokenize_hl7(bytes, &ctx, &schema, vault.store.as_ref(), mode)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    })?;
+    Ok((
+        PyBytes::new(py, &res.restored_hl7),
+        receipt_to_pydict(py, &res.receipt)?,
+    ))
+}
+
+/// Split-sink tokenized extraction returning `(analytical_batch, vault_batch, audit_dict)`.
+///
+/// Both returned `ArrowBatch` objects can be written directly to Parquet, Apache Iceberg,
+/// Delta Lake, JSON, NDJSON, Polars, PyArrow, DuckDB, or PostgreSQL.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    messages,
+    vault,
+    tenant_id,
+    paths,
+    columns = None,
+    granularity = "entity",
+    safe_harbor = true,
+    reference_year = 2027,
+    extra_fields = None,
+    strict = false,
+))]
+fn extract_tokenized<'py>(
+    py: Python<'py>,
+    messages: &Bound<'py, PyAny>,
+    vault: &PyTokenVault,
+    tenant_id: &str,
+    paths: Vec<String>,
+    columns: Option<Vec<String>>,
+    granularity: &str,
+    safe_harbor: bool,
+    reference_year: u16,
+    extra_fields: Option<Vec<(String, String, String)>>,
+    strict: bool,
+) -> PyResult<(PyArrowBatch, PyArrowBatch, Bound<'py, PyDict>)> {
+    let schema = build_tokenization_schema(granularity, safe_harbor, reference_year, extra_fields)?;
+    let mode = if strict {
+        ParseMode::Strict
+    } else {
+        ParseMode::Lenient
+    };
+    let specs: Vec<ColumnSpec> = match columns {
+        Some(cols) => {
+            if cols.len() != paths.len() {
+                return Err(PyValueError::new_err(
+                    "`columns` and `paths` must have the same length",
+                ));
+            }
+            cols.into_iter()
+                .zip(paths.iter())
+                .map(|(name, p)| ColumnSpec::named(name, p))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| PyValueError::new_err(e.to_string()))?
+        }
+        None => paths
+            .iter()
+            .map(|p| ColumnSpec::from_path(p))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
+    };
+
+    let split = if let Ok(list) = messages.downcast::<PyList>() {
+        let mut owned: Vec<Vec<u8>> = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            owned.push(extract_input_bytes(&item)?);
+        }
+        let slices: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
+        extract_tokenized_to_record_batch(&slices, tenant_id, &schema, vault.store.as_ref(), &specs, mode)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+    } else {
+        let raw = extract_input_bytes(messages)?;
+        let slices = split_messages(&raw);
+        extract_tokenized_to_record_batch(&slices, tenant_id, &schema, vault.store.as_ref(), &specs, mode)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+    };
+
+    let audit = tokenize_audit_to_pydict(py, split.audit)?;
+    Ok((
+        PyArrowBatch {
+            batch: split.analytical_batch,
+        },
+        PyArrowBatch {
+            batch: split.vault_batch,
+        },
+        audit,
+    ))
+}
+
 #[pymodule]
 fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1147,6 +1648,7 @@ fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyArrowBatch>()?;
     m.add_class::<PyMllpDecoder>()?;
     m.add_class::<PyHeaderRouter>()?;
+    m.add_class::<PyTokenVault>()?;
 
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_header, m)?)?;
@@ -1163,5 +1665,8 @@ fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(batch_safe_harbor, m)?)?;
     m.add_function(wrap_pyfunction!(mllp_frame, m)?)?;
     m.add_function(wrap_pyfunction!(simd_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(tokenize, m)?)?;
+    m.add_function(wrap_pyfunction!(detokenize, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_tokenized, m)?)?;
     Ok(())
 }

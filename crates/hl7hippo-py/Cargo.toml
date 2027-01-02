@@ -15,8 +15,10 @@ hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
 hl7hippo-mllp = { workspace = true, default-features = false }
 hl7hippo-fhir.workspace = true
 hl7hippo-arrow.workspace = true
+hl7hippo-vault.workspace = true
 arrow-array.workspace = true
 arrow-data.workspace = true
 arrow-schema.workspace = true
 pyo3.workspace = true
 rayon.workspace = true
+serde_json.workspace = true

@@ -1,4 +1,4 @@
-"""hl7hippo: SIMD-accelerated HL7 v2 & FHIR R4/R5 engine with zero-copy Arrow/Parquet support."""
+"""hl7hippo: SIMD-accelerated HL7 v2, FHIR R4/R5, Post-Quantum Vault Tokenization & Lakehouse Sinks."""
 
 from hl7hippo._hl7hippo import (
     ArrowBatch,
@@ -7,10 +7,13 @@ from hl7hippo._hl7hippo import (
     Message,
     MllpDecoder,
     Parser,
+    TokenVault,
     __version__,
     batch_safe_harbor,
     batch_to_fhir_ndjson,
+    detokenize,
     extract_arrow,
+    extract_tokenized,
     fhir_to_hl7,
     file_to_parquet,
     mllp_frame,
@@ -22,6 +25,7 @@ from hl7hippo._hl7hippo import (
     simd_backend,
     split_messages,
     to_fhir_json,
+    tokenize,
     validate_fhir,
 )
 
@@ -33,9 +37,12 @@ __all__ = [
     "Message",
     "MllpDecoder",
     "Parser",
+    "TokenVault",
     "batch_safe_harbor",
     "batch_to_fhir_ndjson",
+    "detokenize",
     "extract_arrow",
+    "extract_tokenized",
     "fhir_to_hl7",
     "file_to_parquet",
     "mllp_frame",
@@ -47,5 +54,6 @@ __all__ = [
     "simd_backend",
     "split_messages",
     "to_fhir_json",
+    "tokenize",
     "validate_fhir",
 ]

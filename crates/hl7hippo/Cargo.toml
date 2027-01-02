@@ -11,10 +11,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["mllp", "fhir", "arrow"]
+default = ["mllp", "fhir", "arrow", "vault"]
 mllp = ["dep:hl7hippo-mllp"]
 fhir = ["dep:hl7hippo-fhir"]
 arrow = ["dep:hl7hippo-arrow"]
+vault = ["dep:hl7hippo-vault"]
 pure-safe = ["hl7hippo-core/pure-safe"]
 
 [dependencies]
@@ -22,3 +23,4 @@ hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
 hl7hippo-mllp = { workspace = true, features = ["async"], optional = true }
 hl7hippo-fhir = { workspace = true, optional = true }
 hl7hippo-arrow = { workspace = true, optional = true }
+hl7hippo-vault = { workspace = true, optional = true }

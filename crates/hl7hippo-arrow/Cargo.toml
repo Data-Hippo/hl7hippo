@@ -8,12 +8,22 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Zero-copy Apache Arrow and Parquet batch extraction engine for HL7 v2 archives."
+description = "Zero-copy Apache Arrow, Parquet, Iceberg, Delta Lake, JSON/NDJSON, and PostgreSQL batch extraction & tokenized sink engine for HL7 v2."
+
+[features]
+default = ["postgres", "vault"]
+postgres = ["dep:postgres"]
+vault = ["dep:hl7hippo-vault"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
+hl7hippo-vault = { workspace = true, optional = true }
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 parquet.workspace = true
 rayon.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+getrandom = "0.2"
+postgres = { version = "0.19", optional = true }

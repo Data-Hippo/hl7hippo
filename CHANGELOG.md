@@ -4,6 +4,15 @@ All notable changes to `hl7hippo` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2027-01-02
+
+### Added
+- **`hl7hippo-vault` crate (`#![forbid(unsafe_code)]`)**: Post-quantum vault-based PII tokenization engine (HIPAA 45 CFR § 164.514(c) random tokens, hybrid **FIPS 203 ML-KEM-1024 + X25519** key wrapping, **AES-256-GCM-SIV** AEAD with strict tenant/token/version AAD, **HMAC-SHA3-256** domain-separated blind indexing, and **FIPS 204 ML-DSA-65 + Ed25519** signed re-identification audit receipts).
+- **Entity-level & field-level schema contracts**: Supports patient-entity vaults (`patient_token -> {name, MRN, DOB, address, phone, SSN}`) and arbitrary field/Z-segment tokenization with write-before-publish durability, idempotent streaming replay, and governed lossless `detokenize()`.
+- **PostgreSQL Vault & Analytical Sink (`postgres` feature, pure Rust, zero `libpq`)**: Production `PostgresVault` with atomic `INSERT ... ON CONFLICT` and Row-Level Security DDL (`ENABLE ROW LEVEL SECURITY`), governed re-identification views, and high-throughput `COPY ... FROM STDIN` analytical table writer.
+- **Multi-format Lakehouse & JSON Destinations (`hl7hippo-arrow` & Python `ArrowBatch`)**: Added spec-compliant **Apache Iceberg v2** (`to_iceberg`), **Delta Lake** (`to_delta`), **JSON / NDJSON** (`to_json`, `to_ndjson`), and **PostgreSQL** (`to_postgres`) sinks alongside Arrow and Parquet, plus dual split-sink extraction (`extract_tokenized` -> analytical batch + encrypted vault batch).
+- **9 new formal verification proofs** (48 total): 7 new Lean 4 theorems (`formal/lean/Hl7Hippo/VaultTokenization.lean`, 0 `sorry`) proving injective domain encoding, cross-tenant isolation, write-before-publish, replay idempotency, non-interference, lossless authorized round-trip, and cross-tenant denial, plus 2 new AWS Kani model-checking harnesses on `hl7hippo-vault`.
+
 ## [0.1.3] - 2027-01-01
 
 ### Fixed
