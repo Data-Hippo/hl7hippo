@@ -1,13 +1,13 @@
 # Formal Verification Suite for `hl7hippo`
 
-`hl7hippo-core` (0 external dependencies) and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **16 AWS Kani harnesses**, **18 flagship Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
+`hl7hippo-core` (0 external dependencies), `hl7hippo-mllp`, `hl7hippo-vault`, and `hl7hippo-ffi` (0 third-party dependencies) are verified across **three complementary formal verification layers** — **22 AWS Kani harnesses**, **36 flagship Lean 4 theorems (0 `sorry`)**, and **5 CBMC C99 FFI verification checks** (**63 total proofs**) — all continuously enforced in [`.github/workflows/formal.yml`](../.github/workflows/formal.yml).
 
-For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md). For the HIPAA 45 CFR § 164.514(b)(2) Safe Harbor de-identification engine and its formal proofs, see [`docs/safe-harbor.md`](../docs/safe-harbor.md).
+For the full mapping between these formal proofs and empirical security, crash, and silent-corruption bugs found across 10 peer HL7 v2 libraries (plus 8 edge cases caught and fixed in `hl7hippo` itself), see [`docs/bug-immunity.md`](../docs/bug-immunity.md). For HIPAA 45 CFR § 164.514(b)(2) Safe Harbor de-identification see [`docs/safe-harbor.md`](../docs/safe-harbor.md), and for Post-Quantum TLS 1.3 / CNSA 2.0 / PQ Vault security see [`docs/post-quantum-security.md`](../docs/post-quantum-security.md).
 
 ---
 
-## 1. AWS Kani — Bounded Model Checking on Production Rust Code (16 Proofs)
-Location: [`crates/hl7hippo-core/src/kani_proofs.rs`](../crates/hl7hippo-core/src/kani_proofs.rs)
+## 1. AWS Kani — Bounded Model Checking on Production Rust Code (22 Proofs)
+Locations: [`crates/hl7hippo-core/src/kani_proofs.rs`](../crates/hl7hippo-core/src/kani_proofs.rs), [`crates/hl7hippo-mllp/src/lib.rs`](../crates/hl7hippo-mllp/src/lib.rs), [`crates/hl7hippo-vault/src/lib.rs`](../crates/hl7hippo-vault/src/lib.rs)
 
 Exhaustively verifies (via SAT/SMT symbolic execution over `kani::any()`) directly on the compiled Rust MIR:
 1. `proof_field_span_bitpacking_bijective`: Lossless 32-bit `len_and_flags` bit-packing across the entire `u32` domain.
@@ -26,14 +26,22 @@ Exhaustively verifies (via SAT/SMT symbolic execution over `kani::any()`) direct
 14. `proof_safe_harbor_zip3_restricted_exact`: `is_restricted_hipaa_zip3` matches the exact 17 federal restricted low-population 3-digit ZIP codes under 45 CFR § 164.514(b)(2)(i)(B) and `generalize_hl7_zip3` never emits a restricted ZIP3 as `Zip3Result::Safe`.
 15. `proof_safe_harbor_date_year_only_and_age89`: `generalize_hl7_date` never leaks month/day/time/timezone bytes (non-interference on trailing bytes) and always suppresses birth dates where age > 89 (`reference_year - birth_year > 89`).
 16. `proof_safe_harbor_classify_total_and_clinical_safe`: `classify_hipaa_field` is total (zero panics on any segment ID/field index), always preserves clinical non-PHI fields (`MSH-1/2/9/11/12`, `PID-8`, `OBX-2/3/6/7/8`, `DG1-3`), and always redacts direct PHI (`PID-5/19`, `NK1-2`, `GT1-12`).
+17. `proof_tls_policy_no_downgrade_and_pq_enforced` (`hl7hippo-mllp`): Exhaustively verifies across all `(SecurityProfile, ProtocolVersion, KxGroupKind, CipherSuiteKind, mTLS, pin)` states that `validate_handshake` never admits protocol downgrades, weak (<256-bit) ciphers, classical-only KX in strict/CNSA 2.0 modes, missing mTLS certificates, or unpinned certificates.
+18. `proof_mllp_decoder_bounded_no_overflow` (`hl7hippo-mllp`): Proves `MllpStreamDecoder::push` never exceeds `max_frame_bytes` or overflows `usize`.
+19. `proof_vault_domain_encoding_injective` (`hl7hippo-vault`): Proves length-prefixed `(tenant, scope, value)` domain encoding has zero boundary or prefix collisions.
+20. `proof_vault_aad_tenant_version_isolation` (`hl7hippo-vault`): Proves vault AEAD associated data strictly isolates distinct tenants and key versions.
+21. `proof_pq_envelope_aad_direction_isolation` (`hl7hippo-vault`): Proves Layer-7 `PqEnvelope` directional AAD `(tenant, sender, recipient, content_type, seq_no)` prevents cross-tenant substitution and `A→B`/`B→A` reflection attacks.
+22. `proof_replay_window_no_duplicate_or_zero` (`hl7hippo-vault`): Proves `ReplayWindow` always rejects `seq == 0`, rejects immediate and delayed replays, and preserves monotonic `highest_seq`.
 
 ```bash
 cargo kani -p hl7hippo-core
+cargo kani -p hl7hippo-mllp --no-default-features
+cargo kani -p hl7hippo-vault --no-default-features
 ```
 
 ---
 
-## 2. Lean 4 — Unbounded Mathematical, Typed-HL7 & Safe Harbor Proofs (18 Flagship Theorems, Zero `sorry`)
+## 2. Lean 4 — Unbounded Mathematical, Typed-HL7, Safe Harbor & PQ Security Proofs (36 Flagship Theorems, Zero `sorry`)
 Location: [`formal/lean/`](lean/)
 
 Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero `sorry`):
@@ -60,6 +68,26 @@ Machine-checked by the Lean 4 kernel (`v4.16.0`, zero Mathlib dependencies, zero
   15. `safeHarbor_idempotent`: `redactSafeHarbor marker refYear (redactSafeHarbor marker refYear msg) = redactSafeHarbor marker refYear msg`.
   16. `safeHarbor_date_length_le_4_and_age89`: Every generalized date has length `≤ 4` (month/day/time/tz never survive), and birth dates with `refYear > year + 89` are suppressed to `[]`.
   17. `safeHarbor_zip3_restricted_all_zeroed`: All 17 federal restricted low-population 3-digit ZIP prefixes (with arbitrary 5-digit or ZIP+4 suffixes) map to `"000"`, and every `safeHarborZip3` output has exact length `3`.
+- [`Hl7Hippo/VaultTokenization.lean`](lean/Hl7Hippo/VaultTokenization.lean) (`namespace Hl7Hippo.VaultTokenization`, 7 flagship Post-Quantum PII Vault theorems):
+  18. `domainEncode_injective`: Length-prefixed `(tenant, scope, value)` encoding is strictly injective.
+  19. `tenant_isolation`: Distinct tenants (`t1 ≠ t2`) never collide in blind-index or AEAD associated-data inputs.
+  20. `vault_write_before_publish`: Every token emitted into downstream analytics exists in the committed vault state under the caller's exact tenant.
+  21. `vault_replay_idempotent`: Re-ingesting the same `(tenant, scope, identity)` reuses the exact same token with zero duplicate rows.
+  22. `vault_non_interference_clinical`: Downstream tokenized records preserve clinical values verbatim and emit opaque tokens independent of raw PHI bytes (HIPAA 45 CFR § 164.514(c)).
+  23. `vault_detokenize_roundtrip`: Authorized re-identification losslessly restores every original sensitive field.
+  24. `vault_cross_tenant_detokenize_denied`: A token minted for `tenant1` can never be decrypted by `tenant2 ≠ tenant1`.
+- [`Hl7Hippo/PqTlsPolicy.lean`](lean/Hl7Hippo/PqTlsPolicy.lean) (`namespace Hl7Hippo.PqTlsPolicy`, 11 flagship PQ-TLS 1.3, CNSA 2.0, anti-reflection & anti-replay theorems):
+  25. `validateHandshake_requires_tls13`: Every security profile strictly rejects TLS 1.2 and legacy protocol downgrades.
+  26. `validateHandshake_requires_256bit_aead`: Every accepted session enforces `≥ 128` quantum security bits (256-bit AEAD).
+  27. `strict_pq_mandates_pq_kx_and_mtls`: `PostQuantumStrict` and `Cnsa2Strict` reject classical-only key exchange and unauthenticated peers.
+  28. `cnsa2_strict_complete_compliance`: `Cnsa2Strict` admits ONLY TLS 1.3 + ML-KEM PQ KX + `TLS13_AES_256_GCM_SHA384` + verified mTLS peer cert.
+  29. `pin_enforcement_sound`: Whenever SHA-256 certificate pins are configured, acceptance requires verified peer cert + exact pin match.
+  30. `envelopeAad_injective`: Layer-7 `(tenant, sender, recipient, contentType, seqNo)` AAD is strictly injective.
+  31. `envelopeAad_anti_reflection`: Swapping sender and recipient (`A→B` vs `B→A`, `A ≠ B`) always produces distinct AEAD AAD.
+  32. `replay_zero_rejected`: Sequence number `0` is unconditionally rejected.
+  33. `replay_highest_monotone`: `w.highest ≤ w'.highest` across all accepted sequences.
+  34. `replay_no_duplicate_accept`: Any accepted sequence is immediately rejected on replay.
+  35. `replay_prior_seen_rejected`: Every previously seen sequence remains rejected across subsequent window updates.
 
 ```bash
 cd formal/lean && lake build

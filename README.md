@@ -458,6 +458,8 @@ Designed for the most stringent healthcare environments (CNSA 2.0, HIPAA, HITRUS
 - **Layer-7 End-to-End Post-Quantum Envelopes (`PqEnvelope` + `ReplayWindow`)**: Encrypt-then-Sign HL7/FHIR payloads using hybrid **FIPS 203 ML-KEM-1024 + X25519** + **AES-256-GCM-SIV** (directional `(tenant, sender, recipient, seq)` AAD) + **FIPS 204 ML-DSA-65 + Ed25519** signatures and a 64-message sliding anti-replay window across TLS termination boundaries, interface engines, and queues.
 - **Post-Quantum PII Vault & Multi-Format Sinks (`hl7hippo-vault` + `hl7hippo-arrow`)**: Vault-based tokenization (random HIPAA § 164.514(c) tokens, ML-KEM-1024 + X25519 KEK wrapping, HMAC-SHA3-256 blind indexing, ML-DSA-65 + Ed25519 audit receipts) with native **Apache Iceberg v2**, **Delta Lake**, **JSON/NDJSON**, **Parquet**, and **PQ-TLS PostgreSQL** destinations.
 
+Read the full cryptographic architecture and opt-in feature reference in [`docs/post-quantum-security.md`](docs/post-quantum-security.md).
+
 ---
 
 ## Correctness & Standards Verification
