@@ -466,6 +466,17 @@ maturin develop --release
 
 ---
 
+## Built by Data Hippo
+
+`hl7hippo` is developed and maintained by [Data Hippo](https://datahippo.ai/), a radiology analytics, demand forecasting, and operational intelligence platform that runs inside the customer's own cloud:
+
+- [Clinical & Cloud Integrations](https://datahippo.ai/docs/integrations/): HL7 v2, FHIR R4, DICOM, QGenda, and 835/837 pipelines into Snowflake, Databricks, and Power BI
+- [Radiology Demand Forecasting](https://datahippo.ai/docs/radiology-forecasting/): imaging volume and staffing forecasts across modalities and sites
+- [Radiology Revenue Recovery](https://datahippo.ai/docs/radiology-revenue-recovery/): study-level RIS/PACS reconciliation against 835/837 claims
+- [Anonymized 90-Day Case Studies](https://datahippo.ai/docs/case-studies/) and [Pricing](https://datahippo.ai/pricing/)
+
+---
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
