@@ -105,6 +105,7 @@ def upsert (v : VaultState) (tenant scope identity payload : Nat) : Nat × Vault
             cases he with
             | inl hEq =>
                 subst hEq
+                simp only [newEntry, tok]
                 omega
             | inr hMem =>
                 have hlt := v.fresh_inv e hMem
@@ -229,6 +230,7 @@ theorem vault_cross_tenant_detokenize_denied
   have hbeq_false : (tenant1 == tenant2) = false := beq_false_of_ne hne
   simp only [tokenizeRecord, upsert, hfresh, detokenizeRecord, findByToken,
              List.find?, hbeq_false, Bool.false_and]
-  simpa [findByToken] using hnot_in_old
+  unfold findByToken at hnot_in_old
+  rw [hnot_in_old]
 
 end Hl7Hippo.VaultTokenization
