@@ -139,7 +139,39 @@ jobs:
           }
           const baseVer = extractTomlSectionVersion(baseCargo, 'workspace.package');
 
-          if (compareSemver(headCargoVer, baseVer) <= 0) {
+          function isNonPackageFile(p) {
+            return (
+              p.endsWith('.md') ||
+              p.startsWith('docs/') ||
+              p.startsWith('.github/') ||
+              p === 'LICENSE' ||
+              p === 'LICENSE-APACHE' ||
+              p === 'LICENSE-MIT' ||
+              p === 'NOTICE' ||
+              p === '.gitignore' ||
+              p === '.editorconfig'
+            );
+          }
+
+          const diffRange = eventName === 'pull_request' ? `${baseRef}...HEAD` : 'HEAD~1..HEAD';
+          const changedFiles = execSync(`git diff --name-only ${diffRange}`, { encoding: 'utf8' })
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const docsOrCiOnly = changedFiles.length > 0 && changedFiles.every(isNonPackageFile);
+
+          const cmp = compareSemver(headCargoVer, baseVer);
+          if (cmp === 0 && docsOrCiOnly) {
+            writeSummary([
+              '### Version Guard Passed (Docs/CI-Only)',
+              `- No package files modified (${changedFiles.length} docs/CI file(s)); SemVer bump not required.`,
+              `- Version remains \`${headCargoVer}\` and all manifests are in sync.`,
+            ]);
+            console.log(`Docs/CI-only change (${changedFiles.length} files); keeping version ${headCargoVer}.`);
+            process.exit(0);
+          }
+
+          if (cmp <= 0) {
             writeSummary([
               '### Version Guard Failed',
               `Every change merged to \`main\` must bump the SemVer version.`,
