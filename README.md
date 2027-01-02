@@ -199,21 +199,37 @@ maturin develop --release
 
 ### Rust (Edition 2021, MSRV 1.89)
 
-Add the umbrella crate (all features enabled by default: `mllp`, `fhir`, `arrow`):
+Add the umbrella crate (minimal `0.1.x`-compatible defaults: `mllp`, `fhir`, `arrow` — **zero** TLS, Postgres, or PQ crypto dependencies pulled in unless opted in):
 
 ```toml
 [dependencies]
-hl7hippo = "0.1"
+hl7hippo = "0.2"
 ```
 
-For regulated environments requiring compiler-enforced **zero `unsafe`** (`#![forbid(unsafe_code)]` across `hl7hippo`, `hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, and `hl7hippo-arrow`) using our formally verified **64-bit SWAR** engine (**1,786 MiB/s 1-core / 10,517 MiB/s 16-core** on `small_adt`, **4,397 MiB/s 1-core / 13,902 MiB/s 16-core** on `large_oru`, **66 ns** `parse_header`, **0.0 allocs/msg** — still **20×–66× faster** than every peer Rust parser):
+Opt in strictly to the capabilities your deployment needs:
 
 ```toml
 [dependencies]
-hl7hippo = { version = "0.1", features = ["pure-safe"] }
+# Pick only what you need (zero bloat for unused modules):
+#   tls          -> sync PQ-TLS 1.3 (X25519MLKEM768) MLLPS & HTTPS
+#   tls-async    -> async Tokio PQ-TLS 1.3 MLLPS
+#   vault        -> PQ PII Vault (ML-KEM-1024 + ML-DSA-65) & Layer-7 PQ Envelopes
+#   vault-arrow  -> split-sink tokenized Arrow batches
+#   lakehouse    -> Apache Iceberg v2, Delta Lake, JSON & NDJSON sinks
+#   postgres     -> pure-Rust PostgreSQL vault & COPY sink
+#   postgres-tls -> PQ-TLS 1.3 PostgreSQL vault & COPY sink
+#   full         -> all of the above
+hl7hippo = { version = "0.2", features = ["tls-async", "vault"] }
 ```
 
-Or depend on individual subcrates (`hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`) with fine-grained feature flags (`parallel`, `mmap`, `async`, `pure-safe`).
+For regulated environments requiring compiler-enforced **zero `unsafe`** (`#![forbid(unsafe_code)]` across `hl7hippo`, `hl7hippo-core`, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`, and `hl7hippo-vault`) using our formally verified **64-bit SWAR** engine (**1,786 MiB/s 1-core / 10,517 MiB/s 16-core** on `small_adt`, **4,397 MiB/s 1-core / 13,902 MiB/s 16-core** on `large_oru`, **66 ns** `parse_header`, **0.0 allocs/msg** — still **20×–66× faster** than every peer Rust parser):
+
+```toml
+[dependencies]
+hl7hippo = { version = "0.2", features = ["pure-safe"] }
+```
+
+Or depend on individual subcrates (`hl7hippo-core` with **0 dependencies**, `hl7hippo-mllp`, `hl7hippo-fhir`, `hl7hippo-arrow`, `hl7hippo-vault`) with fine-grained feature flags.
 
 ---
 
@@ -430,14 +446,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ---
 
+## Post-Quantum TLS 1.3, mTLS & End-to-End PQ Envelopes (`v0.2.0`)
+
+Designed for the most stringent healthcare environments (CNSA 2.0, HIPAA, HITRUST, zero-trust hospital interconnects), `hl7hippo` provides provably enforced post-quantum security across **transport**, **message envelopes**, and **vault storage** with zero `unsafe` code:
+
+- **Compile-Time TLS 1.3 Only (`hl7hippo-mllp`)**: Powered by `rustls` + `aws-lc-rs` with TLS 1.2 compiled out completely. Supports three formally verified `SecurityProfile` policies:
+  - `Cnsa2Strict`: TLS 1.3 only, NIST FIPS 203 **`X25519MLKEM768`** PQ hybrid key exchange only, **`TLS13_AES_256_GCM_SHA384`** only, mandatory mTLS.
+  - `PostQuantumStrict` (default): TLS 1.3 only, **`X25519MLKEM768`** only, 256-bit AEAD suites only, mandatory mTLS.
+  - `PostQuantumHybrid`: TLS 1.3 only, prefers `X25519MLKEM768` with classical `X25519`/`secp384r1` fallback for legacy hospital gateways (Cloverleaf, Rhapsody, Mirth/NextGen).
+- **Fail-Closed Post-Handshake Attestation & Pinning**: Every sync/async MLLPS (`MllpTlsClient`, `serve_sync_tls_connection`, `async_tls`), HTTPS HL7/FHIR (`HttpsClient`, `serve_sync_https_connection`), and PostgreSQL (`PostgresVault::connect_tls`, `write_postgres_tls`) connection runs the formally verified `validate_handshake` gate and optional SHA-256 certificate pinning before transmitting a single byte of PHI.
+- **Layer-7 End-to-End Post-Quantum Envelopes (`PqEnvelope` + `ReplayWindow`)**: Encrypt-then-Sign HL7/FHIR payloads using hybrid **FIPS 203 ML-KEM-1024 + X25519** + **AES-256-GCM-SIV** (directional `(tenant, sender, recipient, seq)` AAD) + **FIPS 204 ML-DSA-65 + Ed25519** signatures and a 64-message sliding anti-replay window across TLS termination boundaries, interface engines, and queues.
+- **Post-Quantum PII Vault & Multi-Format Sinks (`hl7hippo-vault` + `hl7hippo-arrow`)**: Vault-based tokenization (random HIPAA § 164.514(c) tokens, ML-KEM-1024 + X25519 KEK wrapping, HMAC-SHA3-256 blind indexing, ML-DSA-65 + Ed25519 audit receipts) with native **Apache Iceberg v2**, **Delta Lake**, **JSON/NDJSON**, **Parquet**, and **PQ-TLS PostgreSQL** destinations.
+
+Read the full cryptographic architecture and opt-in feature reference in [`docs/post-quantum-security.md`](docs/post-quantum-security.md).
+
+---
+
 ## Correctness & Standards Verification
 
-Speed means nothing without clinical accuracy. `hl7hippo` is verified by **52 Rust tests** (0 warnings), **98 Python integration, differential, Safe Harbor & bug-immunity tests**, and a **3-layer formal verification suite** enforced on every commit:
+Speed means nothing without clinical accuracy. `hl7hippo` is verified by **61+ Rust tests** (0 warnings), **103 Python integration, differential, Safe Harbor, PQ vault & bug-immunity tests**, and a **3-layer formal verification suite** (**63 machine-checked proofs**) enforced on every commit:
 
 - **Formal Verification Trifecta ([`formal/README.md`](formal/README.md) + [`docs/bug-immunity.md`](docs/bug-immunity.md) + [`docs/safe-harbor.md`](docs/safe-harbor.md) + [`.github/workflows/formal.yml`](.github/workflows/formal.yml))**:
-  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs)): **16 bounded model-checking proofs** directly on compiled Rust MIR verifying zero UB/panics and structural bounds across `TapeWriter`, `index_into_tape`, `parse_header`, `Delimiters::detect` (printable ASCII & `Strict` distinctness), `decode_bytes`, `FieldPath::parse`, `escape`/`unescape` (UTF-8 safety, non-desync, bounded `\.spN\`), `MSHX` prefix non-collision, `find_byte*`, `split_messages`, and HIPAA Safe Harbor (`proof_safe_harbor_zip3_restricted_exact`, `proof_safe_harbor_date_year_only_and_age89`, `proof_safe_harbor_classify_total_and_clinical_safe`).
-  - **Lean 4** ([`formal/lean/`](formal/lean/)): **17 flagship machine-checked theorems with 0 `sorry`** and zero Mathlib dependencies — `bv_decide` proofs for ARM64 NEON `vpaddq_u8` movemask, 4-bit nibble LUT (0 false positives across all $2^{40}$ byte quintuples), `FieldSpan` 32-bit packing bijection, 64-bit escape span masking, and ASCII delimiter UTF-8 disjointness; unbounded inductive proofs for tape soundness, HL7 v2.7 5-char `MSH-2` field-count preservation, escape/unescape round-trip, and non-desync after literal escape characters; typed HL7 v2 segment round-trip & field-count preservation (`TypedHl7.lean`); and **6 HIPAA Safe Harbor theorems** (`SafeHarbor.lean`: `safeHarbor_non_interference`, `safeHarbor_zero_direct_phi_leak`, `safeHarbor_preserves_clinical_fields`, `safeHarbor_idempotent`, `safeHarbor_date_length_le_4_and_age89`, `safeHarbor_zip3_restricted_all_zeroed`).
-  - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): Bounded model checking on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, zero 64-bit overflow up to the 1 GiB HL7 limit, and C99 ASCII printable/distinct delimiter contracts.
+  - **AWS Kani** ([`kani_proofs.rs`](crates/hl7hippo-core/src/kani_proofs.rs), [`hl7hippo-mllp`](crates/hl7hippo-mllp/src/lib.rs), [`hl7hippo-vault`](crates/hl7hippo-vault/src/lib.rs)): **22 bounded model-checking proofs** directly on compiled Rust MIR verifying zero UB/panics and structural bounds across the SIMD tape, delimiters, escape/unescape, HIPAA Safe Harbor, PQ-TLS 1.3 no-downgrade/CNSA 2.0 policy (`proof_tls_policy_no_downgrade_and_pq_enforced`), MLLP bounded framing (`proof_mllp_decoder_bounded_no_overflow`), vault tenant/AAD isolation, anti-reflection envelope AAD (`proof_pq_envelope_aad_direction_isolation`), and anti-replay window immunity (`proof_replay_window_no_duplicate_or_zero`).
+  - **Lean 4** ([`formal/lean/`](formal/lean/)): **36 flagship machine-checked theorems with 0 `sorry`** and zero Mathlib dependencies — covering SIMD NEON/LUT/tape soundness, escape round-trip, typed HL7, HIPAA Safe Harbor (`SafeHarbor.lean`), Post-Quantum Vault isolation & lossless round-trip (`VaultTokenization.lean`), and **11 PQ-TLS 1.3 / CNSA 2.0 / anti-reflection / anti-replay theorems** (`PqTlsPolicy.lean`).
+  - **CBMC** ([`verify_ffi_contracts.c`](formal/cbmc/verify_ffi_contracts.c)): **5 bounded model-checking proofs** on [`hl7hippo.h`](crates/hl7hippo-ffi/include/hl7hippo.h) verifying exact `#[repr(C)]` struct sizes/offsets, null-pointer safety, buffer sizing contracts, zero 64-bit overflow up to the 1 GiB HL7 limit, and C99 ASCII printable/distinct delimiter contracts.
 - **Peer Bug-Immunity Regression Suites (`crates/hl7hippo-core/tests/peer_bug_immunity.rs` & `tests/test_peer_bug_immunity.py`)**: Executable Rust and Python regression suites reproducing every crash, DoS, silent corruption, and hospital-feed edge case catalogued in [`docs/bug-immunity.md`](docs/bug-immunity.md).
 
 - **Zero-Allocation Proof (`crates/hl7hippo-core/tests/zero_alloc.rs`)**: Uses a global counting allocator to assert strictly **0 heap allocations** in steady-state `Parser::parse`, `query_path`, and `parse_header`.

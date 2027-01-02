@@ -8,12 +8,26 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Zero-copy streaming MLLP (Minimum Lower Layer Protocol) framer, sync/async transport, and sub-microsecond HL7 header router."
+description = "Zero-copy streaming MLLP, PQ-TLS 1.3 (X25519MLKEM768) mTLS MLLPS & HTTPS HL7/FHIR transport, and sub-microsecond header router."
 
 [features]
 default = ["async"]
 async = ["dep:tokio"]
+tls = ["dep:rustls", "dep:aws-lc-rs", "dep:rustls-pemfile", "dep:rustls-pki-types", "dep:sha2"]
+tls-async = ["async", "tls", "dep:tokio-rustls"]
 
 [dependencies]
 hl7hippo-core.workspace = true
 tokio = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+aws-lc-rs = { workspace = true, optional = true }
+rustls-pemfile = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen = "0.13"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

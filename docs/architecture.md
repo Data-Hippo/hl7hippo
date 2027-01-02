@@ -14,37 +14,37 @@ This document explains how the workspace crates cooperate to deliver multi-GB/s 
                        └──────────┬───────────┘
                                   │
                        ┌──────────▼───────────┐
-                       │       hl7hippo       │  Umbrella Rust facade crate
+                       │       hl7hippo       │  Umbrella Rust facade (opt-in features, minimal defaults)
                        └──────────┬───────────┘
-          ┌───────────────────────┼───────────────────────┐
-          ▼                       ▼                       ▼
-┌──────────────────┐   ┌──────────────────┐   ┌──────────────────┐
-│  hl7hippo-mllp   │   │  hl7hippo-fhir   │   │  hl7hippo-arrow  │
-│  MLLP framing,   │   │  Direct v2→FHIR  │   │  Rayon + Arrow   │
-│  Tokio async I/O │   │  JSON/NDJSON,    │   │  RecordBatch &   │
-│  & HeaderRouter  │   │  zero-DOM val,   │   │  Zstd Parquet    │
-│                  │   │  FHIR→v2         │   │                  │
-└────────┬─────────┘   └────────┬─────────┘   └────────┬─────────┘
-         └──────────────────────┼──────────────────────┘
-                                ▼
-                     ┌────────────────────┐
-                     │   hl7hippo-core    │
-                     │  64B SIMD scanner, │
-                     │  128B nibble-LUT,  │
-                     │  reusable u32 tape,│
-                     │  lazy escape/path, │
-                     │  MmapArchive, ACK  │
-                     └────────────────────┘
+     ┌────────────────────────────┼────────────────────────────┬────────────────────────┐
+     ▼                            ▼                            ▼                        ▼
+┌──────────────────┐   ┌──────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
+│  hl7hippo-mllp   │   │  hl7hippo-fhir   │   │    hl7hippo-arrow    │   │    hl7hippo-vault    │
+│  MLLP framing,   │   │  Direct v2→FHIR  │   │  Rayon + Arrow +     │   │  ML-KEM-1024+X25519  │
+│  HeaderRouter,   │   │  JSON/NDJSON,    │   │  Parquet + opt-in    │   │  ML-DSA-65+Ed25519   │
+│  opt-in PQ-TLS   │   │  zero-DOM val,   │   │  Iceberg/Delta/JSON  │   │  AES-256-GCM-SIV,    │
+│  MLLPS & HTTPS   │   │  FHIR→v2         │   │  & PQ-TLS Postgres   │   │  PQ Envelopes & RLS  │
+└────────┬─────────┘   └────────┬─────────┘   └──────────┬───────────┘   └──────────┬───────────┘
+         └──────────────────────┴────────────────────────┴──────────────────────────┘
+                                                         ▼
+                                              ┌────────────────────┐
+                                              │   hl7hippo-core    │
+                                              │  0-dep 64B SIMD,   │
+                                              │  pure-safe SWAR,   │
+                                              │  reusable u32 tape,│
+                                              │  Safe Harbor, ACK  │
+                                              └────────────────────┘
 ```
 
-| Crate | Purpose | Key Dependencies |
+| Crate | Purpose | Default / Opt-In Dependencies |
 |---|---|---|
-| `hl7hippo-core` | 2-stage SIMD structural scanner, 128B nibble-LUT payload skipper, flat reusable `Tape`, zero-copy `Message` views, compiled `FieldPath`, lazy unescaper, SIMD `parse_header`, `MessageBuilder`, `generate_ack`, `MmapArchive` | `memchr`, `encoding_rs`, optional `rayon`, optional `memmap2` |
-| `hl7hippo-mllp` | Zero-copy MLLP framing (`0x0B ... 0x1C 0x0D`), reusable `MllpStreamDecoder`, `HeaderRouter`, sync TCP & optional Tokio async server/client | `hl7hippo-core`, `memchr`, optional `tokio` |
-| `hl7hippo-fhir` | Direct tape-to-JSON FHIR R4 (4.0.1) & R5 (5.0.0) serializer, parallel Bulk FHIR NDJSON, typed `FhirResource` model, zero-DOM streaming validator, reverse FHIR → HL7 v2.5.1 | `hl7hippo-core`, `serde`, `serde_json`, `itoa`, `ryu`, `rayon` |
-| `hl7hippo-arrow` | Multi-core Rayon extraction into contiguous Arrow `StringArray` buffers (zero per-cell `String` allocs) & Zstd Parquet writer | `hl7hippo-core`, `arrow`, `parquet`, `rayon` |
-| `hl7hippo` | Convenience umbrella crate re-exporting core + feature-gated `mllp`, `fhir`, `arrow` | All subcrates |
-| `hl7hippo-py` | Python extension module (`abi3-py39`), GIL-released parallel batch APIs, Arrow C Data & Stream PyCapsule protocol | `pyo3`, `arrow` (FFI), workspace crates |
+| `hl7hippo-core` | 2-stage SIMD & `pure-safe` SWAR scanner, 128B nibble-LUT skipper, flat reusable `Tape`, zero-copy `Message`, compiled `FieldPath`, lazy unescaper, `parse_header`, HIPAA Safe Harbor, `generate_ack` | **0 default deps**; optional `rayon`, `memmap2` |
+| `hl7hippo-mllp` | Zero-copy MLLP framing, `MllpStreamDecoder`, `HeaderRouter`, formally verified `tls_policy`, sync/async TCP, and opt-in PQ-TLS 1.3 (`X25519MLKEM768` + mTLS + CNSA 2.0) MLLPS & HTTPS | `hl7hippo-core`, optional `tokio`, optional `tls`/`tls-async` (`rustls`, `aws-lc-rs`, `tokio-rustls`, `sha2`) |
+| `hl7hippo-fhir` | Direct tape-to-JSON FHIR R4 (4.0.1) & R5 (5.0.0) serializer, parallel Bulk FHIR NDJSON, typed `FhirResource`, zero-DOM validator, reverse FHIR → HL7 v2.5.1 | `hl7hippo-core`, `serde`, `serde_json`, `ryu`, `rayon` |
+| `hl7hippo-arrow` | Multi-core Rayon extraction into contiguous Arrow `StringArray`s, Zstd Parquet, and opt-in Apache Iceberg v2, Delta Lake, JSON/NDJSON, tokenized split-sinks, and PQ-TLS PostgreSQL `COPY` | `hl7hippo-core`, `arrow-*`, `parquet`, `rayon`; opt-in `lakehouse`, `vault`, `postgres`, `postgres-tls` |
+| `hl7hippo-vault` | Post-quantum PII tokenization vault (ML-KEM-1024 + X25519, AES-256-GCM-SIV, HMAC-SHA3-256, ML-DSA-65 + Ed25519), Layer-7 `PqEnvelope`, `ReplayWindow`, PostgreSQL RLS DDL, opt-in `PostgresVault` | `hl7hippo-core`, `fips203`, `fips204`, `x25519-dalek`, `ed25519-dalek`, `aes-gcm-siv`, `sha3`, `hmac`, `hkdf`; opt-in `postgres`, `postgres-tls` |
+| `hl7hippo` | Umbrella facade crate with minimal `0.1.x`-compatible defaults (`mllp`, `fhir`, `arrow`) and opt-in `tls`, `tls-async`, `vault`, `vault-arrow`, `lakehouse`, `postgres`, `postgres-tls`, `full`, `pure-safe` | Re-exports selected subcrates only |
+| `hl7hippo-py` | Batteries-included Python extension (`abi3-py39`), GIL-released parallel batch APIs, Arrow PyCapsule, PQ-TLS & PQ Vault bindings | `pyo3`, `arrow` (FFI), workspace crates |
 
 ---
 
@@ -133,4 +133,13 @@ Analytics and ML workloads need tabular columns extracted from hundreds of thous
 2. **Thread-Local Arena + Contiguous Column Builders**: `extract_to_record_batch` splits messages across Rayon threads. Each thread reuses one SIMD `Parser` and appends projected `FieldPath` values into per-column contiguous byte buffers (`ChunkCol { data: Vec<u8>, lens: Vec<i32> }`) — **zero per-cell `String` heap allocations**.
 3. **Parallel Column Assembly**: Chunk buffers are merged in parallel directly into Arrow `StringArray`s (one contiguous UTF-8 data buffer, one `i32` offset buffer, one validity bitmap per column).
 4. **Zero-Copy Python Export via Arrow PyCapsule**: `ArrowBatch` implements `__arrow_c_schema__`, `__arrow_c_array__`, and `__arrow_c_stream__`. Calling `polars.DataFrame(batch)`, `pyarrow.record_batch(batch)`, `pyarrow.table(batch)`, or querying with DuckDB transfers buffer pointers across the FFI boundary with **zero byte copies** and **zero Python string object creation**.
-5. **Direct Zstd Parquet**: `file_to_parquet` / `archive_to_parquet` executes the entire `mmap → SIMD parse → Arrow RecordBatch → Zstd Parquet` pipeline inside Rust with the Python GIL released.
+5. **Direct Zstd Parquet & Multi-Format Sinks**: `file_to_parquet` / `archive_to_parquet` executes the full `mmap → SIMD parse → Arrow RecordBatch → Zstd Parquet` pipeline inside Rust with the Python GIL released. Opt-in `lakehouse` and `postgres`/`postgres-tls` features write directly to **Apache Iceberg v2**, **Delta Lake**, **JSON/NDJSON**, and **PQ-TLS PostgreSQL** (`COPY ... FROM STDIN`).
+
+---
+
+## 5. Post-Quantum TLS 1.3, Layer-7 PQ Envelopes & PII Vault (`hl7hippo-mllp` + `hl7hippo-vault`)
+
+See [`docs/post-quantum-security.md`](post-quantum-security.md) for the full cryptographic architecture:
+- Compile-time TLS 1.3-only transport (`rustls` + `aws-lc-rs`, NIST FIPS 203 `X25519MLKEM768`) with `Cnsa2Strict`, `PostQuantumStrict`, and `PostQuantumHybrid` profiles, mTLS, SHA-256 pinning, and fail-closed `TlsSessionAttestation` across MLLPS, HTTPS, and PostgreSQL.
+- End-to-end Layer-7 Encrypt-then-Sign `PqEnvelope` (`ML-KEM-1024 + X25519` + `AES-256-GCM-SIV` + `ML-DSA-65 + Ed25519`) and 64-message sliding `ReplayWindow`.
+- Post-quantum vault-based PII tokenization with tenant-isolated `HMAC-SHA3-256` blind indexes, PostgreSQL Row-Level Security DDL, governed re-identification views, and signed `ReIdAuditReceipt`s.

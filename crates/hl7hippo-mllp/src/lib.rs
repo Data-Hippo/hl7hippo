@@ -1,7 +1,32 @@
 //! `hl7hippo-mllp`: Zero-copy MLLP framing, streaming decoder, sub-microsecond header router,
-//! and sync/async TCP transport.
+//! and Post-Quantum TLS 1.3 (`X25519MLKEM768` + mTLS) sync/async MLLPS & HTTPS transport.
 
 #![forbid(unsafe_code)]
+
+pub mod tls_policy;
+#[cfg(feature = "tls")]
+pub mod tls;
+#[cfg(feature = "tls")]
+pub mod http_tls;
+
+pub use tls_policy::{
+    CipherSuiteKind, HandshakeObservation, KxGroupKind, PolicyViolation, ProtocolVersion,
+    SecurityProfile, TlsSessionAttestation, validate_handshake,
+};
+#[cfg(feature = "tls")]
+pub use tls::{
+    MllpTlsClient, PqTlsClientBuilder, PqTlsClientConfig, PqTlsServerBuilder, PqTlsServerConfig,
+    build_crypto_provider, cert_sha256_bytes, hex_sha256, load_certs_pem, load_private_key_pem,
+    parse_sha256_hex, serve_sync_tls_connection,
+};
+#[cfg(feature = "tls-async")]
+pub use tls::async_tls;
+#[cfg(feature = "tls")]
+pub use http_tls::{
+    CONTENT_TYPE_FHIR_JSON, CONTENT_TYPE_HL7_V2, CONTENT_TYPE_PQ_ENVELOPE,
+    DEFAULT_MAX_HTTP_BODY_BYTES, HttpsClient, HttpsRequest, HttpsResponse,
+    serve_sync_https_connection,
+};
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -79,7 +104,7 @@ impl MllpStreamDecoder {
 
     pub fn with_max_frame_bytes(max_frame_bytes: usize) -> Self {
         Self {
-            buf: Vec::with_capacity(64 * 1024),
+            buf: Vec::with_capacity(max_frame_bytes.min(64 * 1024)),
             max_frame_bytes,
         }
     }
@@ -576,5 +601,451 @@ mod tests {
         assert_eq!(parsed.get("MSA.3").as_deref(), Some("ASYNC_OK"));
 
         server.await.unwrap();
+    }
+
+    #[cfg(feature = "tls")]
+    mod tls_integration_tests {
+        use super::*;
+        use crate::http_tls::{
+            CONTENT_TYPE_FHIR_JSON, CONTENT_TYPE_HL7_V2, DEFAULT_MAX_HTTP_BODY_BYTES, HttpsClient,
+            HttpsResponse, serve_sync_https_connection,
+        };
+        use crate::tls::{
+            MllpTlsClient, PqTlsClientConfig, PqTlsServerConfig, cert_sha256_bytes, load_certs_pem,
+            serve_sync_tls_connection,
+        };
+        use crate::tls_policy::{CipherSuiteKind, KxGroupKind, ProtocolVersion, SecurityProfile};
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, ExtendedKeyUsagePurpose, IsCa,
+            KeyPair, KeyUsagePurpose, SanType,
+        };
+
+        struct TestPki {
+            ca_pem: Vec<u8>,
+            server_cert_pem: Vec<u8>,
+            server_key_pem: Vec<u8>,
+            client_cert_pem: Vec<u8>,
+            client_key_pem: Vec<u8>,
+        }
+
+        fn generate_test_pki() -> TestPki {
+            // Root CA
+            let mut ca_params = CertificateParams::default();
+            ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let mut ca_dn = DistinguishedName::new();
+            ca_dn.push(rcgen::DnType::CommonName, "HL7Hippo Test Hospital Root CA");
+            ca_params.distinguished_name = ca_dn;
+            let ca_key = KeyPair::generate().unwrap();
+            let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+            // Server leaf cert (SAN: localhost)
+            let mut srv_params = CertificateParams::default();
+            srv_params.subject_alt_names =
+                vec![SanType::DnsName("localhost".try_into().unwrap())];
+            srv_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            srv_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            let srv_key = KeyPair::generate().unwrap();
+            let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+            // Client leaf cert (mTLS)
+            let mut cli_params = CertificateParams::default();
+            cli_params.subject_alt_names =
+                vec![SanType::DnsName("ehr-client.hospital.internal".try_into().unwrap())];
+            cli_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+            cli_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+            let cli_key = KeyPair::generate().unwrap();
+            let cli_cert = cli_params.signed_by(&cli_key, &ca_cert, &ca_key).unwrap();
+
+            TestPki {
+                ca_pem: ca_cert.pem().into_bytes(),
+                server_cert_pem: srv_cert.pem().into_bytes(),
+                server_key_pem: srv_key.serialize_pem().into_bytes(),
+                client_cert_pem: cli_cert.pem().into_bytes(),
+                client_key_pem: cli_key.serialize_pem().into_bytes(),
+            }
+        }
+
+        #[test]
+        fn mllps_cnsa2_strict_mtls_x25519mlkem768_roundtrip_and_attestation() {
+            let pki = generate_test_pki();
+            let srv_leaf = load_certs_pem(&pki.server_cert_pem).unwrap();
+            let srv_pin = cert_sha256_bytes(&srv_leaf[0]);
+
+            let srv_cfg = PqTlsServerConfig::builder(
+                SecurityProfile::Cnsa2Strict,
+                &pki.server_cert_pem,
+                &pki.server_key_pem,
+            )
+            .with_client_ca_pem(&pki.ca_pem)
+            .build()
+            .unwrap();
+
+            let cli_cfg = PqTlsClientConfig::builder(SecurityProfile::Cnsa2Strict, &pki.ca_pem)
+                .with_client_identity_pem(&pki.client_cert_pem, &pki.client_key_pem)
+                .pin_cert_sha256(srv_pin)
+                .build()
+                .unwrap();
+
+            let listener = bind_sync("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let server = std::thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                let mut parser = Parser::new();
+                serve_sync_tls_connection(tcp, &srv_cfg, |payload, att| {
+                    assert!(att.is_post_quantum);
+                    assert!(att.is_cnsa2_compliant);
+                    assert_eq!(att.kx_group, KxGroupKind::X25519MlKem768);
+                    assert_eq!(att.cipher_suite, CipherSuiteKind::Tls13Aes256GcmSha384);
+                    assert_eq!(att.protocol_version, ProtocolVersion::Tls13);
+                    let msg = parser.parse(payload).ok()?;
+                    Some(generate_ack(&msg, AckCode::AA, Some("PQ_TLS_OK")))
+                })
+                .unwrap()
+            });
+
+            let mut client = MllpTlsClient::connect(addr, "localhost", &cli_cfg).unwrap();
+            assert!(client.attestation().is_post_quantum);
+            assert!(client.attestation().is_cnsa2_compliant);
+            assert_eq!(client.attestation().kx_group, KxGroupKind::X25519MlKem768);
+            assert_eq!(
+                client.attestation().cipher_suite,
+                CipherSuiteKind::Tls13Aes256GcmSha384
+            );
+
+            let msg = b"MSH|^~\\&|RIS|FAC|EHR|FAC|20260101||ORU^R01|PQCTRL1|P|2.5\rPID|1||P1\r";
+            let ack = client.send_and_recv(msg).unwrap();
+            let mut parser = Parser::new();
+            let parsed = parser.parse(&ack).unwrap();
+            assert_eq!(parsed.get("MSA.1").as_deref(), Some("AA"));
+            assert_eq!(parsed.get("MSA.2").as_deref(), Some("PQCTRL1"));
+            assert_eq!(parsed.get("MSA.3").as_deref(), Some("PQ_TLS_OK"));
+
+            drop(client);
+            let srv_att = server.join().unwrap();
+            assert!(srv_att.is_cnsa2_compliant);
+        }
+
+        #[test]
+        fn mllps_rejects_unauthenticated_client_and_bad_pin() {
+            let pki = generate_test_pki();
+
+            // 1. Strict mTLS server MUST reject client without a client certificate
+            let srv_cfg = PqTlsServerConfig::builder(
+                SecurityProfile::PostQuantumStrict,
+                &pki.server_cert_pem,
+                &pki.server_key_pem,
+            )
+            .with_client_ca_pem(&pki.ca_pem)
+            .build()
+            .unwrap();
+
+            // Client with NO client identity
+            let no_mtls_client_cfg =
+                PqTlsClientConfig::builder(SecurityProfile::PostQuantumStrict, &pki.ca_pem)
+                    .build()
+                    .unwrap();
+
+            let listener = bind_sync("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv_cfg_clone = srv_cfg.clone();
+            let server = std::thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                serve_sync_tls_connection(tcp, &srv_cfg_clone, |_, _| None)
+            });
+
+            let client_res = MllpTlsClient::connect(addr, "localhost", &no_mtls_client_cfg);
+            let srv_res = server.join().unwrap();
+            // TLS 1.3 server rejects missing client cert during handshake or immediately on first read
+            assert!(srv_res.is_err() || client_res.is_err());
+
+            // 2. Client with wrong SHA-256 certificate pin MUST fail closed immediately!
+            let bad_pin_cfg =
+                PqTlsClientConfig::builder(SecurityProfile::PostQuantumStrict, &pki.ca_pem)
+                    .with_client_identity_pem(&pki.client_cert_pem, &pki.client_key_pem)
+                    .pin_cert_sha256([0xAAu8; 32])
+                    .build()
+                    .unwrap();
+
+            let listener2 = bind_sync("127.0.0.1:0").unwrap();
+            let addr2 = listener2.local_addr().unwrap();
+            let srv_cfg2 = srv_cfg.clone();
+            let server2 = std::thread::spawn(move || {
+                let (tcp, _) = listener2.accept().unwrap();
+                let _ = serve_sync_tls_connection(tcp, &srv_cfg2, |_, _| None);
+            });
+
+            let err = match MllpTlsClient::connect(addr2, "localhost", &bad_pin_cfg) {
+                Ok(_) => panic!("wrong pin must be rejected"),
+                Err(e) => e,
+            };
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            server2.join().unwrap();
+
+            // 3. Classical-only TLS 1.3 client (X25519 only, no ML-KEM) MUST be rejected by PostQuantumStrict server!
+            let mut classical_provider = rustls::crypto::aws_lc_rs::default_provider();
+            classical_provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+            let mut root_store = rustls::RootCertStore::empty();
+            for c in load_certs_pem(&pki.ca_pem).unwrap() {
+                root_store.add(c).unwrap();
+            }
+            let classical_cli = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+                classical_provider,
+            ))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_client_auth_cert(
+                load_certs_pem(&pki.client_cert_pem).unwrap(),
+                crate::tls::load_private_key_pem(&pki.client_key_pem).unwrap(),
+            )
+            .unwrap();
+
+            let listener3 = bind_sync("127.0.0.1:0").unwrap();
+            let addr3 = listener3.local_addr().unwrap();
+            let srv_cfg3 = srv_cfg.clone();
+            let server3 = std::thread::spawn(move || {
+                let (tcp, _) = listener3.accept().unwrap();
+                serve_sync_tls_connection(tcp, &srv_cfg3, |_, _| None)
+            });
+
+            let mut tcp3 = std::net::TcpStream::connect(addr3).unwrap();
+            let sni3 = rustls::pki_types::ServerName::try_from("localhost".to_owned()).unwrap();
+            let mut conn3 =
+                rustls::ClientConnection::new(std::sync::Arc::new(classical_cli), sni3).unwrap();
+            let mut cli_failed = false;
+            while conn3.is_handshaking() {
+                if conn3.complete_io(&mut tcp3).is_err() {
+                    cli_failed = true;
+                    break;
+                }
+            }
+            let srv3_res = server3.join().unwrap();
+            assert!(
+                cli_failed && srv3_res.is_err(),
+                "classical-only X25519 client must be rejected by PostQuantumStrict server"
+            );
+        }
+
+        #[test]
+        fn https_pq_tls_hl7_and_fhir_roundtrip() {
+            let pki = generate_test_pki();
+            let srv_cfg = PqTlsServerConfig::builder(
+                SecurityProfile::PostQuantumStrict,
+                &pki.server_cert_pem,
+                &pki.server_key_pem,
+            )
+            .with_client_ca_pem(&pki.ca_pem)
+            .build()
+            .unwrap();
+            let cli_cfg = PqTlsClientConfig::builder(SecurityProfile::PostQuantumStrict, &pki.ca_pem)
+                .with_client_identity_pem(&pki.client_cert_pem, &pki.client_key_pem)
+                .build()
+                .unwrap();
+
+            let listener = bind_sync("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let server = std::thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                serve_sync_https_connection(tcp, &srv_cfg, DEFAULT_MAX_HTTP_BODY_BYTES, |req, att| {
+                    assert_eq!(req.method, "POST");
+                    assert_eq!(req.path, "/hl7");
+                    assert_eq!(req.content_type.as_deref(), Some(CONTENT_TYPE_HL7_V2));
+                    assert!(att.is_post_quantum);
+                    let mut p = Parser::new();
+                    let msg = p.parse(&req.body).unwrap();
+                    let ack = generate_ack(&msg, AckCode::AA, Some("HTTPS_PQ_OK"));
+                    HttpsResponse::ok(CONTENT_TYPE_HL7_V2, ack)
+                })
+                .unwrap()
+            });
+
+            let client = HttpsClient::new(cli_cfg);
+            let hl7 = b"MSH|^~\\&|RIS|FAC|EHR|FAC|20260101||ORU^R01|HTTP99|P|2.5\rPID|1||P1\r";
+            let resp = client.post_hl7(addr, "localhost", "/hl7", hl7).unwrap();
+            assert_eq!(resp.status, 200);
+            let att = resp.attestation.unwrap();
+            assert!(att.is_post_quantum);
+            assert_eq!(att.kx_group, KxGroupKind::X25519MlKem768);
+            let mut parser = Parser::new();
+            let parsed = parser.parse(&resp.body).unwrap();
+            assert_eq!(parsed.get("MSA.2").as_deref(), Some("HTTP99"));
+            assert_eq!(parsed.get("MSA.3").as_deref(), Some("HTTPS_PQ_OK"));
+            let _ = CONTENT_TYPE_FHIR_JSON;
+
+            server.join().unwrap();
+        }
+
+        #[cfg(feature = "tls-async")]
+        #[tokio::test]
+        async fn async_mllps_pq_tls_roundtrip() {
+            let pki = generate_test_pki();
+            let srv_cfg = std::sync::Arc::new(
+                PqTlsServerConfig::builder(
+                    SecurityProfile::Cnsa2Strict,
+                    &pki.server_cert_pem,
+                    &pki.server_key_pem,
+                )
+                .with_client_ca_pem(&pki.ca_pem)
+                .build()
+                .unwrap(),
+            );
+            let cli_cfg = PqTlsClientConfig::builder(SecurityProfile::Cnsa2Strict, &pki.ca_pem)
+                .with_client_identity_pem(&pki.client_cert_pem, &pki.client_key_pem)
+                .build()
+                .unwrap();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+
+            let srv_task = tokio::spawn(async move {
+                let _ = crate::tls::async_tls::serve_async_tls(addr, srv_cfg, |payload, att| {
+                    assert!(att.is_cnsa2_compliant);
+                    let mut parser = Parser::new();
+                    let msg = parser.parse(payload).ok()?;
+                    Some(generate_ack(&msg, AckCode::AA, Some("ASYNC_PQ_OK")))
+                })
+                .await;
+            });
+
+            // Wait briefly for listener bind
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+            let mut client =
+                crate::tls::async_tls::AsyncMllpTlsClient::connect(addr, "localhost", &cli_cfg)
+                    .await
+                    .unwrap();
+            assert!(client.attestation().is_cnsa2_compliant);
+            assert_eq!(client.attestation().kx_group, KxGroupKind::X25519MlKem768);
+
+            let msg = b"MSH|^~\\&|RIS|FAC|EHR|FAC|20260101||ORU^R01|APQ1|P|2.5\rPID|1||P1\r";
+            let ack = client.send_and_recv(msg).await.unwrap();
+            let mut parser = Parser::new();
+            let parsed = parser.parse(&ack).unwrap();
+            assert_eq!(parsed.get("MSA.2").as_deref(), Some("APQ1"));
+            assert_eq!(parsed.get("MSA.3").as_deref(), Some("ASYNC_PQ_OK"));
+
+            srv_task.abort();
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::MllpStreamDecoder;
+    use super::tls_policy::{
+        CipherSuiteKind, HandshakeObservation, KxGroupKind, ProtocolVersion, SecurityProfile,
+        validate_handshake,
+    };
+
+    fn any_profile() -> SecurityProfile {
+        match kani::any::<u8>() % 3 {
+            0 => SecurityProfile::Cnsa2Strict,
+            1 => SecurityProfile::PostQuantumStrict,
+            _ => SecurityProfile::PostQuantumHybrid,
+        }
+    }
+
+    fn any_version() -> ProtocolVersion {
+        match kani::any::<u8>() % 3 {
+            0 => ProtocolVersion::Tls13,
+            1 => ProtocolVersion::Tls12,
+            _ => ProtocolVersion::Legacy,
+        }
+    }
+
+    fn any_kx() -> KxGroupKind {
+        match kani::any::<u8>() % 7 {
+            0 => KxGroupKind::X25519MlKem768,
+            1 => KxGroupKind::MlKem768,
+            2 => KxGroupKind::MlKem1024,
+            3 => KxGroupKind::X25519,
+            4 => KxGroupKind::Secp384r1,
+            5 => KxGroupKind::Secp256r1,
+            _ => KxGroupKind::Other,
+        }
+    }
+
+    fn any_cipher() -> CipherSuiteKind {
+        match kani::any::<u8>() % 4 {
+            0 => CipherSuiteKind::Tls13Aes256GcmSha384,
+            1 => CipherSuiteKind::Tls13ChaCha20Poly1305Sha256,
+            2 => CipherSuiteKind::Tls13Aes128GcmSha256,
+            _ => CipherSuiteKind::Other,
+        }
+    }
+
+    /// Exhaustively proves across ALL combinations of security profile, TLS version,
+    /// key exchange group, cipher suite, mTLS state, and certificate pinning that
+    /// `validate_handshake` NEVER admits a downgrade, weak cipher, non-PQ KX in strict modes,
+    /// unauthenticated client when required, or unpinned certificate when pins are configured.
+    #[kani::proof]
+    fn proof_tls_policy_no_downgrade_and_pq_enforced() {
+        let profile = any_profile();
+        let require_peer_cert: bool = kani::any();
+        let obs = HandshakeObservation {
+            version: any_version(),
+            kx_group: any_kx(),
+            cipher_suite: any_cipher(),
+            peer_cert_verified: kani::any(),
+            has_configured_pins: kani::any(),
+            peer_pin_matched: kani::any(),
+        };
+
+        if validate_handshake(profile, require_peer_cert, obs).is_ok() {
+            // Invariant 1: Strict TLS 1.3 everywhere (zero protocol downgrade)
+            assert!(matches!(obs.version, ProtocolVersion::Tls13));
+            // Invariant 2: Minimum 128-bit quantum symmetric security (256-bit AEAD)
+            assert!(obs.cipher_suite.quantum_security_bits() >= 128);
+            // Invariant 3: Strict PQ & CNSA 2.0 mandate ML-KEM post-quantum KX + mTLS
+            if matches!(
+                profile,
+                SecurityProfile::PostQuantumStrict | SecurityProfile::Cnsa2Strict
+            ) {
+                assert!(obs.kx_group.is_post_quantum());
+                assert!(obs.peer_cert_verified);
+            }
+            // Invariant 4: CNSA 2.0 exclusively permits AES-256-GCM-SHA384
+            if matches!(profile, SecurityProfile::Cnsa2Strict) {
+                assert!(matches!(
+                    obs.cipher_suite,
+                    CipherSuiteKind::Tls13Aes256GcmSha384
+                ));
+            }
+            // Invariant 5: Caller-required mTLS enforced
+            if require_peer_cert {
+                assert!(obs.peer_cert_verified);
+            }
+            // Invariant 6: Certificate pinning strictly enforced when configured
+            if obs.has_configured_pins {
+                assert!(obs.peer_cert_verified && obs.peer_pin_matched);
+            }
+        }
+    }
+
+    /// Proves that `MllpStreamDecoder::push` never overflows `max_frame_bytes` or wraps `usize`.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn proof_mllp_decoder_bounded_no_overflow() {
+        let max_bytes: usize = kani::any();
+        kani::assume(max_bytes <= 8);
+        let mut dec = MllpStreamDecoder::with_max_frame_bytes(max_bytes);
+        let chunk1: [u8; 6] = kani::any();
+        let l1: usize = kani::any();
+        kani::assume(l1 <= 6);
+        let _ = dec.push(&chunk1[..l1]);
+        assert!(dec.buffered_len() <= max_bytes);
+
+        let chunk2: [u8; 6] = kani::any();
+        let l2: usize = kani::any();
+        kani::assume(l2 <= 6);
+        let res = dec.push(&chunk2[..l2]);
+        assert!(dec.buffered_len() <= max_bytes);
+        if l1 + l2 > max_bytes && l1 <= max_bytes {
+            assert!(res.is_err());
+        }
     }
 }

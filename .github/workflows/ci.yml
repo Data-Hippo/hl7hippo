@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
   rust-test:
@@ -21,14 +22,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Run Rust unit, integration, zero-alloc, and adversarial fuzz tests
-        run: cargo test --workspace --exclude hl7hippo-py
+      - name: Run Rust unit, integration, zero-alloc, and adversarial fuzz tests (default + all-features)
+        run: |
+          cargo test --workspace --exclude hl7hippo-py
+          cargo test --workspace --exclude hl7hippo-py --all-features
       - name: Run compiler-enforced pure-safe (#![forbid(unsafe_code)]) tests & clippy
         run: |
           cargo test -p hl7hippo-core --features pure-safe
           cargo clippy -p hl7hippo --features pure-safe --all-targets -- -D warnings
-      - name: Run clippy
-        run: cargo clippy --workspace --exclude hl7hippo-py --all-targets -- -D warnings
+          cargo clippy -p hl7hippo --features "full,pure-safe" --all-targets -- -D warnings
+      - name: Run clippy (default + all-features)
+        run: |
+          cargo clippy --workspace --exclude hl7hippo-py --all-targets -- -D warnings
+          cargo clippy --workspace --exclude hl7hippo-py --all-features --all-targets -- -D warnings
       - name: Build release FFI cdylib
         run: cargo build --release -p hl7hippo-ffi
 

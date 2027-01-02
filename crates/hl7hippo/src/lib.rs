@@ -25,3 +25,6 @@ pub use hl7hippo_fhir as fhir;
 
 #[cfg(feature = "arrow")]
 pub use hl7hippo_arrow as arrow;
+
+#[cfg(feature = "vault")]
+pub use hl7hippo_vault as vault;

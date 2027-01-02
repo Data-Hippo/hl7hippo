@@ -2,6 +2,32 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "lakehouse")]
+pub mod delta;
+#[cfg(feature = "lakehouse")]
+pub mod iceberg;
+pub mod postgres_sink;
+pub mod sinks;
+#[cfg(feature = "vault")]
+pub mod tokenized;
+
+#[cfg(feature = "lakehouse")]
+pub use delta::{DeltaCommit, write_delta};
+#[cfg(feature = "lakehouse")]
+pub use iceberg::{IcebergCommit, write_iceberg};
+pub use postgres_sink::{format_pg_table_name, postgres_table_ddl};
+#[cfg(feature = "postgres")]
+pub use postgres_sink::write_postgres;
+#[cfg(all(feature = "postgres", feature = "vault", feature = "postgres-tls"))]
+pub use postgres_sink::write_postgres_tls;
+pub use sinks::{SinkFormat, WriteMode};
+#[cfg(feature = "lakehouse")]
+pub use sinks::{write_json, write_ndjson};
+#[cfg(feature = "vault")]
+pub use tokenized::{
+    TokenizedSplitBatch, extract_tokenized_to_record_batch, vault_records_to_record_batch,
+};
+
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -41,13 +67,17 @@ impl ColumnSpec {
     }
 }
 
-/// Errors produced during Arrow / Parquet extraction.
+/// Errors produced during Arrow, Parquet, Iceberg, Delta, JSON, or PostgreSQL extraction.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ArrowExtractError {
     Parse(ParseError),
     Arrow(ArrowError),
     Parquet(parquet::errors::ParquetError),
     Io(std::io::Error),
+    Format(String),
+    Database(String),
+    Vault(String),
 }
 
 impl std::fmt::Display for ArrowExtractError {
@@ -57,6 +87,9 @@ impl std::fmt::Display for ArrowExtractError {
             Self::Arrow(e) => write!(f, "Arrow error: {e}"),
             Self::Parquet(e) => write!(f, "Parquet error: {e}"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
+            Self::Format(msg) => write!(f, "sink format error: {msg}"),
+            Self::Database(msg) => write!(f, "database error: {msg}"),
+            Self::Vault(msg) => write!(f, "vault tokenization error: {msg}"),
         }
     }
 }
@@ -265,5 +298,112 @@ mod tests {
         write_parquet(&batch, &tmp).unwrap();
         assert!(std::fs::metadata(&tmp).unwrap().len() > 0);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[cfg(feature = "lakehouse")]
+    #[test]
+    fn writes_json_ndjson_delta_iceberg_and_pg_ddl() {
+        let m1: &[u8] = b"MSH|^~\\&|A|B|C|D|20260101||ORU^R01|M1|P|2.5\rPID|1||MRN1||DOE^JANE||19840719|F\rOBX|1|NM|RVU||1.5\r";
+        let m2: &[u8] = b"MSH|^~\\&|A|B|C|D|20260102||ORU^R01|M2|P|2.5\rPID|1||MRN2||SMITH^JOHN||19790310|M\rOBX|1|NM|RVU||2.2\r";
+        let msgs = vec![m1, m2];
+        let specs = vec![
+            ColumnSpec::named("control_id", "MSH.10").unwrap(),
+            ColumnSpec::named("rvu", "OBX[0].5").unwrap(),
+        ];
+        let batch = extract_to_record_batch(&msgs, &specs, ParseMode::Lenient).unwrap();
+
+        let base = std::env::temp_dir().join(format!("hl7hippo_sinks_{}", sinks::random_uuid_v4().unwrap()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        // JSON & NDJSON
+        let json_path = base.join("out.json");
+        let ndjson_path = base.join("out.ndjson");
+        write_json(&batch, &json_path).unwrap();
+        write_ndjson(&batch, &ndjson_path).unwrap();
+        let parsed_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        assert_eq!(parsed_json.as_array().unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(&ndjson_path).unwrap().lines().count(), 2);
+
+        // Delta Lake (create + append)
+        let delta_dir = base.join("delta_tbl");
+        let c0 = write_delta(&batch, &delta_dir, WriteMode::Overwrite).unwrap();
+        assert_eq!(c0.version, 0);
+        let c1 = write_delta(&batch, &delta_dir, WriteMode::Append).unwrap();
+        assert_eq!(c1.version, 1);
+        assert!(delta_dir.join("_delta_log/00000000000000000000.json").exists());
+        assert!(delta_dir.join("_delta_log/00000000000000000001.json").exists());
+
+        // Apache Iceberg v2 (create + append)
+        let ice_dir = base.join("iceberg_tbl");
+        let ic0 = write_iceberg(&batch, &ice_dir, WriteMode::Overwrite).unwrap();
+        assert_eq!(ic0.metadata_version, 1);
+        let ic1 = write_iceberg(&batch, &ice_dir, WriteMode::Append).unwrap();
+        assert_eq!(ic1.metadata_version, 2);
+        assert!(ice_dir.join("metadata/v1.metadata.json").exists());
+        assert!(ice_dir.join("metadata/v2.metadata.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(ice_dir.join("metadata/version-hint.text")).unwrap().trim(),
+            "2"
+        );
+
+        // PostgreSQL DDL
+        let ddl = postgres_table_ddl(batch.schema().as_ref(), "silver.studies").unwrap();
+        assert!(ddl.contains(r#"CREATE SCHEMA IF NOT EXISTS "silver""#));
+        assert!(ddl.contains(r#"CREATE TABLE IF NOT EXISTS "silver"."studies""#));
+        assert!(postgres_table_ddl(batch.schema().as_ref(), "bad; DROP TABLE x").is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "vault")]
+    #[test]
+    fn tokenized_split_sink_zero_phi_and_vault_batch() {
+        use hl7hippo_vault::{InMemoryVault, TokenizationSchema};
+
+        let m1: &[u8] = concat!(
+            "MSH|^~\\&|RIS|HOSP|EHR|HOSP|20260415103000||ORU^R01|S1|P|2.5.1\r",
+            "PID|1||847291^^^HOSP^MR||SMITH^JOHN||19850412|M|||123 MAIN ST^^BOSTON^MA^02115^USA||407-555-1234|||||ACC1|123-45-6789\r",
+            "PV1|1|O|RAD^01|||||||||||||||V1\r",
+            "OBR|1|O1|A1|CT^CT HEAD\r",
+            "OBX|1|NM|RVU||1.5\r",
+        ).as_bytes();
+        let m2: &[u8] = concat!(
+            "MSH|^~\\&|RIS|HOSP|EHR|HOSP|20260416103000||ORU^R01|S2|P|2.5.1\r",
+            "PID|1||847291^^^HOSP^MR||SMITH^JOHN||19850412|M|||123 MAIN ST^^BOSTON^MA^02115^USA||407-555-1234|||||ACC2|123-45-6789\r",
+            "PV1|1|O|RAD^01|||||||||||||||V2\r",
+            "OBR|1|O2|A2|XR^CHEST XR\r",
+            "OBX|1|NM|RVU||0.4\r",
+        ).as_bytes();
+
+        let vault = InMemoryVault::generate().unwrap();
+        let schema = TokenizationSchema::hl7_clinical_default();
+        let specs = vec![
+            ColumnSpec::named("study_id", "MSH.10").unwrap(),
+            ColumnSpec::named("modality", "OBR.4.1").unwrap(),
+            ColumnSpec::named("rvu", "OBX[0].5").unwrap(),
+        ];
+
+        let split = extract_tokenized_to_record_batch(
+            &[m1, m2],
+            "tenant_rad",
+            &schema,
+            &vault,
+            &specs,
+            ParseMode::Lenient,
+        )
+        .unwrap();
+
+        assert_eq!(split.analytical_batch.num_rows(), 2);
+        assert!(split.vault_batch.num_rows() >= 2);
+        // Same patient across studies S1 and S2 gets the EXACT same patient_token!
+        let pat_col = split
+            .analytical_batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(pat_col.value(0), pat_col.value(1));
+        assert!(pat_col.value(0).starts_with("pat_"));
     }
 }

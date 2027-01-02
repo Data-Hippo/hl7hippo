@@ -77,8 +77,23 @@ jobs:
               --harness proof_safe_harbor_zip3_restricted_exact
               --harness proof_safe_harbor_date_year_only_and_age89
               --harness proof_safe_harbor_classify_total_and_clinical_safe
+            pkg: hl7hippo-core
+          - group: PQ Vault Isolation
+            harnesses: >-
+              --no-default-features
+              --harness proof_vault_domain_encoding_injective
+              --harness proof_vault_aad_tenant_version_isolation
+              --harness proof_pq_envelope_aad_direction_isolation
+              --harness proof_replay_window_no_duplicate_or_zero
+            pkg: hl7hippo-vault
+          - group: PQ-TLS & MLLP Security
+            harnesses: >-
+              --no-default-features
+              --harness proof_tls_policy_no_downgrade_and_pq_enforced
+              --harness proof_mllp_decoder_bounded_no_overflow
+            pkg: hl7hippo-mllp
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1
         with:
-          args: -p hl7hippo-core --output-format terse ${{ matrix.harnesses }}
+          args: -p ${{ matrix.pkg || 'hl7hippo-core' }} --output-format terse ${{ matrix.harnesses }}
