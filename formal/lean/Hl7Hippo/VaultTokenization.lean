@@ -1,7 +1,7 @@
 /-!
 # Formally Verified Post-Quantum Vault-Based PII Tokenization Proofs
 
-Machine-checked Lean 4 theorems (0 `sorry`, zero external axioms) verifying the
+Machine-checked Lean 4 theorems (zero unproven axioms or proof gaps) verifying the
 core privacy, isolation, durability, and lossless re-identification invariants of
 `hl7hippo-vault`:
 
