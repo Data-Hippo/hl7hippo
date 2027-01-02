@@ -155,7 +155,8 @@ mod pg_impl {
     }
 
     impl PostgresVault {
-        /// Connect to PostgreSQL (`postgresql://user:pass@host:5432/db`) and optionally initialize schema DDL.
+        /// Connect to PostgreSQL (`postgresql://user:pass@host:5432/db`) without TLS
+        /// (for local loopback development only; use [`Self::connect_tls`] for production PHI).
         pub fn connect(
             conn_url: &str,
             schema_name: &str,
@@ -166,6 +167,43 @@ mod pg_impl {
             let schema = validate_sql_ident(schema_name)?.to_string();
             let mut client = Client::connect(conn_url, NoTls)
                 .map_err(|e| VaultError::Storage(format!("PostgreSQL connect failed: {e}")))?;
+            if init_schema {
+                let ddl = postgres_vault_ddl(&schema)?;
+                client
+                    .batch_execute(&ddl)
+                    .map_err(|e| VaultError::Storage(format!("PostgreSQL DDL init failed: {e}")))?;
+            }
+            Ok(Self {
+                schema,
+                kek,
+                signing,
+                client: Mutex::new(client),
+            })
+        }
+
+        /// Connect to PostgreSQL over hardened **Post-Quantum TLS 1.3** (`X25519MLKEM768` + mTLS +
+        /// fail-closed policy attestation + SCRAM-SHA-256-PLUS channel binding).
+        ///
+        /// Enforces `sslmode=require` on the PostgreSQL configuration regardless of URL flags so
+        /// connections can never silently downgrade to plaintext.
+        #[cfg(feature = "postgres-tls")]
+        pub fn connect_tls(
+            conn_url: &str,
+            schema_name: &str,
+            kek: PqKemKeypair,
+            signing: PqSigningKeypair,
+            init_schema: bool,
+            tls_cfg: hl7hippo_mllp::PqTlsClientConfig,
+        ) -> Result<Self, VaultError> {
+            let schema = validate_sql_ident(schema_name)?.to_string();
+            let mut pg_cfg: postgres::Config = conn_url
+                .parse()
+                .map_err(|e| VaultError::InvalidConfig(format!("invalid PostgreSQL URL: {e}")))?;
+            pg_cfg.ssl_mode(postgres::config::SslMode::Require);
+            let tls = crate::pg_tls::PqPostgresTls::new(tls_cfg);
+            let mut client = pg_cfg
+                .connect(tls)
+                .map_err(|e| VaultError::Storage(format!("PostgreSQL PQ-TLS connect failed: {e}")))?;
             if init_schema {
                 let ddl = postgres_vault_ddl(&schema)?;
                 client

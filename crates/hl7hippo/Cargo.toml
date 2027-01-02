@@ -20,7 +20,7 @@ pure-safe = ["hl7hippo-core/pure-safe"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
-hl7hippo-mllp = { workspace = true, features = ["async"], optional = true }
+hl7hippo-mllp = { workspace = true, features = ["async", "tls", "tls-async"], optional = true }
 hl7hippo-fhir = { workspace = true, optional = true }
 hl7hippo-arrow = { workspace = true, optional = true }
 hl7hippo-vault = { workspace = true, optional = true }

@@ -14,6 +14,8 @@ pub use iceberg::{IcebergCommit, write_iceberg};
 pub use postgres_sink::{format_pg_table_name, postgres_table_ddl};
 #[cfg(feature = "postgres")]
 pub use postgres_sink::write_postgres;
+#[cfg(all(feature = "postgres", feature = "vault", feature = "postgres-tls"))]
+pub use postgres_sink::write_postgres_tls;
 pub use sinks::{SinkFormat, WriteMode, write_json, write_ndjson};
 #[cfg(feature = "vault")]
 pub use tokenized::{

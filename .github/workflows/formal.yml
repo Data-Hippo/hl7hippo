@@ -83,7 +83,15 @@ jobs:
               --no-default-features
               --harness proof_vault_domain_encoding_injective
               --harness proof_vault_aad_tenant_version_isolation
+              --harness proof_pq_envelope_aad_direction_isolation
+              --harness proof_replay_window_no_duplicate_or_zero
             pkg: hl7hippo-vault
+          - group: PQ-TLS & MLLP Security
+            harnesses: >-
+              --no-default-features
+              --harness proof_tls_policy_no_downgrade_and_pq_enforced
+              --harness proof_mllp_decoder_bounded_no_overflow
+            pkg: hl7hippo-mllp
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1

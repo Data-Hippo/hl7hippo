@@ -110,6 +110,48 @@ mod pg_sink_impl {
         let mut client = Client::connect(conn_url, NoTls)
             .map_err(|e| ArrowExtractError::Database(format!("PostgreSQL connect failed: {e}")))?;
 
+        copy_batch_into_client(&mut client, batch, table_name, &qualified, &quoted_cols, create_table)
+    }
+
+    /// Stream an Arrow `RecordBatch` into PostgreSQL over hardened **Post-Quantum TLS 1.3**
+    /// (`X25519MLKEM768` + mTLS + fail-closed policy attestation + SCRAM-SHA-256-PLUS channel binding).
+    #[cfg(all(feature = "vault", feature = "postgres-tls"))]
+    pub fn write_postgres_tls(
+        batch: &RecordBatch,
+        conn_url: &str,
+        table_name: &str,
+        create_table: bool,
+        tls_cfg: hl7hippo_mllp::PqTlsClientConfig,
+    ) -> Result<usize, ArrowExtractError> {
+        let (_, qualified) = format_pg_table_name(table_name)?;
+        let schema = batch.schema();
+        let mut quoted_cols = Vec::with_capacity(schema.fields().len());
+        for f in schema.fields() {
+            let c = validate_pg_ident(f.name())?;
+            quoted_cols.push(format!("\"{c}\""));
+        }
+
+        let mut pg_cfg: postgres::Config = conn_url
+            .parse()
+            .map_err(|e| ArrowExtractError::Format(format!("invalid PostgreSQL URL: {e}")))?;
+        pg_cfg.ssl_mode(postgres::config::SslMode::Require);
+        let tls = hl7hippo_vault::PqPostgresTls::new(tls_cfg);
+        let mut client = pg_cfg
+            .connect(tls)
+            .map_err(|e| ArrowExtractError::Database(format!("PostgreSQL PQ-TLS connect failed: {e}")))?;
+
+        copy_batch_into_client(&mut client, batch, table_name, &qualified, &quoted_cols, create_table)
+    }
+
+    fn copy_batch_into_client(
+        client: &mut Client,
+        batch: &RecordBatch,
+        table_name: &str,
+        qualified: &str,
+        quoted_cols: &[String],
+        create_table: bool,
+    ) -> Result<usize, ArrowExtractError> {
+        let schema = batch.schema();
         if create_table {
             let ddl = postgres_table_ddl(schema.as_ref(), table_name)?;
             client
@@ -151,3 +193,5 @@ mod pg_sink_impl {
 
 #[cfg(feature = "postgres")]
 pub use pg_sink_impl::write_postgres;
+#[cfg(all(feature = "postgres", feature = "vault", feature = "postgres-tls"))]
+pub use pg_sink_impl::write_postgres_tls;

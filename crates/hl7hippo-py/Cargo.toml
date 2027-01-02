@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
-hl7hippo-mllp = { workspace = true, default-features = false }
+hl7hippo-mllp = { workspace = true, default-features = false, features = ["tls"] }
 hl7hippo-fhir.workspace = true
 hl7hippo-arrow.workspace = true
 hl7hippo-vault.workspace = true

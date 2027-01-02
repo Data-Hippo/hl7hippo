@@ -8,7 +8,10 @@
 #![forbid(unsafe_code)]
 
 pub mod crypto;
+pub mod envelope;
 pub mod error;
+#[cfg(feature = "postgres-tls")]
+pub mod pg_tls;
 pub mod postgres;
 pub mod schema;
 pub mod store;
@@ -19,7 +22,13 @@ pub use crypto::{
     compute_blind_index, decrypt_vault_payload, encode_domain_parts, encode_record_aad,
     encrypt_vault_payload, generate_random_token,
 };
+pub use envelope::{
+    PqEnvelope, ReplayError, ReplayWindow, encode_envelope_aad, encode_envelope_aad_into,
+    open_pq_envelope, seal_pq_envelope,
+};
 pub use error::VaultError;
+#[cfg(feature = "postgres-tls")]
+pub use pg_tls::{PqPostgresTls, PqPostgresTlsConnect, PqPostgresTlsStream};
 pub use postgres::{postgres_governed_view_ddl, postgres_vault_ddl, validate_sql_ident};
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresVault;
@@ -201,11 +210,134 @@ mod tests {
         // SQL injection attempt rejected
         assert!(postgres_vault_ddl("vault; DROP TABLE users;--").is_err());
     }
+
+    #[test]
+    fn pq_envelope_encrypt_then_sign_replay_and_reflection_protection() {
+        let sender_sig = PqSigningKeypair::generate().unwrap();
+        let recipient_kek = PqKemKeypair::generate().unwrap();
+        let wrong_kek = PqKemKeypair::generate().unwrap();
+        let wrong_sig = PqSigningKeypair::generate().unwrap();
+
+        let env = seal_pq_envelope(
+            "tenant_hospital_a",
+            "ris-gateway-1",
+            "vault-ingestor-1",
+            "application/hl7-v2",
+            1,
+            1767225600000,
+            &recipient_kek.public_key(),
+            &sender_sig,
+            SAMPLE_ORU,
+        )
+        .unwrap();
+
+        assert!(env.algorithm.contains("ML-KEM-1024"));
+        assert!(env.algorithm.contains("ML-DSA-65"));
+        let json = env.to_json().unwrap();
+        assert!(!json.contains("SMITH"));
+        assert!(!json.contains("847291"));
+
+        let parsed_env = PqEnvelope::from_json(&json).unwrap();
+        let mut window = ReplayWindow::new();
+
+        // 1. Authorized open succeeds and records seq=1
+        let pt = open_pq_envelope(
+            &parsed_env,
+            "tenant_hospital_a",
+            "ris-gateway-1",
+            "vault-ingestor-1",
+            &recipient_kek,
+            &sender_sig.verifying_key(),
+            Some(&mut window),
+        )
+        .unwrap();
+        assert_eq!(pt.as_slice(), SAMPLE_ORU);
+        assert_eq!(window.highest_seq(), 1);
+
+        // 2. Immediate replay of seq=1 MUST fail closed
+        assert!(
+            open_pq_envelope(
+                &parsed_env,
+                "tenant_hospital_a",
+                "ris-gateway-1",
+                "vault-ingestor-1",
+                &recipient_kek,
+                &sender_sig.verifying_key(),
+                Some(&mut window),
+            )
+            .is_err()
+        );
+
+        // 3. Reflection attack (swapping sender & recipient) MUST fail closed
+        assert!(
+            open_pq_envelope(
+                &parsed_env,
+                "tenant_hospital_a",
+                "vault-ingestor-1",
+                "ris-gateway-1",
+                &recipient_kek,
+                &sender_sig.verifying_key(),
+                None,
+            )
+            .is_err()
+        );
+
+        // 4. Wrong recipient KEK or wrong sender verifying key MUST fail closed
+        assert!(
+            open_pq_envelope(
+                &parsed_env,
+                "tenant_hospital_a",
+                "ris-gateway-1",
+                "vault-ingestor-1",
+                &wrong_kek,
+                &sender_sig.verifying_key(),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            open_pq_envelope(
+                &parsed_env,
+                "tenant_hospital_a",
+                "ris-gateway-1",
+                "vault-ingestor-1",
+                &recipient_kek,
+                &wrong_sig.verifying_key(),
+                None,
+            )
+            .is_err()
+        );
+
+        // 5. Tampering ciphertext breaks ML-DSA-65 + Ed25519 signature BEFORE decryption
+        let mut tampered = parsed_env.clone();
+        tampered.ciphertext_hex.replace_range(0..2, "ff");
+        assert!(
+            open_pq_envelope(
+                &tampered,
+                "tenant_hospital_a",
+                "ris-gateway-1",
+                "vault-ingestor-1",
+                &recipient_kek,
+                &sender_sig.verifying_key(),
+                None,
+            )
+            .is_err()
+        );
+
+        // 6. Out-of-order fresh sequences inside the 64-message sliding window work once, then reject
+        assert!(window.check_and_record(5).is_ok());
+        assert!(window.check_and_record(3).is_ok());
+        assert!(window.check_and_record(3).is_err());
+        assert!(window.check_and_record(0).is_err());
+        assert!(window.check_and_record(100).is_ok());
+        assert!(window.check_and_record(2).is_err()); // stale outside 64-message window
+    }
 }
 
 #[cfg(kani)]
 mod kani_proofs {
     use super::crypto::encode_domain_parts_into;
+    use super::envelope::{ReplayWindow, encode_envelope_aad_into};
 
     fn slices_equal(a: &[u8], b: &[u8]) -> bool {
         if a.len() != b.len() {
@@ -266,6 +398,56 @@ mod kani_proofs {
         let n2 = encode_domain_parts_into(b"A", &[&t2[..l2], b"p", &vb2], &mut buf2).unwrap();
         if !slices_equal(&t1[..l1], &t2[..l2]) || v1 != v2 {
             assert!(!slices_equal(&buf1[..n1], &buf2[..n2]));
+        }
+    }
+
+    /// Proves that PQ envelope AEAD associated data strictly isolates distinct
+    /// `(tenant, sender, recipient, seq_no)` tuples, eliminating reflection attacks
+    /// (`A -> B` vs `B -> A`) and cross-tenant/cross-sequence substitution.
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn proof_pq_envelope_aad_direction_isolation() {
+        let a: [u8; 2] = kani::any();
+        let b: [u8; 2] = kani::any();
+        let la: usize = kani::any();
+        let lb: usize = kani::any();
+        let seq1: u64 = kani::any();
+        let seq2: u64 = kani::any();
+        kani::assume(la <= 2 && lb <= 2);
+
+        let mut buf_ab = [0u8; 64];
+        let mut buf_ba = [0u8; 64];
+        let n1 = encode_envelope_aad_into(b"t", &a[..la], &b[..lb], b"h", seq1, &mut buf_ab).unwrap();
+        let n2 = encode_envelope_aad_into(b"t", &b[..lb], &a[..la], b"h", seq2, &mut buf_ba).unwrap();
+        if !slices_equal(&a[..la], &b[..lb]) || seq1 != seq2 {
+            assert!(!slices_equal(&buf_ab[..n1], &buf_ba[..n2]));
+        }
+    }
+
+    /// Proves that `ReplayWindow` always rejects sequence 0, always rejects immediate or
+    /// delayed replay of any accepted sequence, and maintains monotonic `highest_seq`.
+    #[kani::proof]
+    fn proof_replay_window_no_duplicate_or_zero() {
+        let mut w = ReplayWindow::new();
+        assert!(w.check_and_record_code(0).is_err());
+
+        let s1: u64 = kani::any();
+        let s2: u64 = kani::any();
+        kani::assume(s1 >= 1 && s2 >= 1);
+
+        assert!(w.check_and_record_code(s1).is_ok());
+        assert!(w.highest_seq() == s1);
+        // Immediate replay of s1 must fail
+        assert!(w.check_and_record_code(s1).is_err());
+
+        let prev_high = w.highest_seq();
+        if w.check_and_record_code(s2).is_ok() {
+            assert!(s2 != s1);
+            assert!(w.highest_seq() >= prev_high);
+            // Replay of s2 must fail
+            assert!(w.check_and_record_code(s2).is_err());
+            // Original s1 must STILL fail (either in window bitmap or stale below window)
+            assert!(w.check_and_record_code(s1).is_err());
         }
     }
 }

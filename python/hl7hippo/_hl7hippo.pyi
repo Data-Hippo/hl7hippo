@@ -74,6 +74,13 @@ class ArrowBatch:
     def to_delta(self, table_dir: str, mode: Literal["append", "overwrite"] = "append") -> dict[str, Any]: ...
     def to_iceberg(self, table_dir: str, mode: Literal["append", "overwrite"] = "append") -> dict[str, Any]: ...
     def to_postgres(self, conn_url: str, table_name: str, create_table: bool = True) -> int: ...
+    def to_postgres_tls(
+        self,
+        conn_url: str,
+        table_name: str,
+        tls_config: PqTlsClientConfig,
+        create_table: bool = True,
+    ) -> int: ...
     def postgres_ddl(self, table_name: str) -> str: ...
     def to_pydict(self) -> dict[str, list[str | int | None]]: ...
 
@@ -83,6 +90,7 @@ class TokenVault:
         postgres_url: str | None = None,
         schema_name: str = "vault",
         init_schema: bool = True,
+        tls_config: PqTlsClientConfig | None = None,
     ) -> None: ...
     def kek_public_key_json(self) -> str: ...
     def audit_verifying_key_json(self) -> str: ...
@@ -116,6 +124,97 @@ class HeaderRouter:
         version_prefix: str | None = None,
     ) -> None: ...
     def route(self, data: bytes | str) -> str | None: ...
+
+SecurityProfileName = Literal["cnsa2_strict", "pq_strict", "pq_hybrid"]
+
+class PqTlsClientConfig:
+    def __init__(
+        self,
+        root_ca_pem: bytes,
+        profile: SecurityProfileName = "pq_strict",
+        client_cert_pem: bytes | None = None,
+        client_key_pem: bytes | None = None,
+        pin_cert_sha256_hex: Sequence[str] | None = None,
+    ) -> None: ...
+    @property
+    def profile(self) -> str: ...
+    @property
+    def has_client_auth(self) -> bool: ...
+
+class PqTlsServerConfig:
+    def __init__(
+        self,
+        server_cert_pem: bytes,
+        server_key_pem: bytes,
+        profile: SecurityProfileName = "pq_strict",
+        client_ca_pem: bytes | None = None,
+        require_client_auth: bool = True,
+    ) -> None: ...
+    @property
+    def profile(self) -> str: ...
+    @property
+    def require_client_auth(self) -> bool: ...
+
+class MllpTlsClient:
+    def __init__(self, addr: str, server_name: str, tls_config: PqTlsClientConfig) -> None: ...
+    def attestation(self) -> dict[str, Any]: ...
+    def send_and_recv(self, payload: bytes | str) -> bytes: ...
+
+class HttpsClient:
+    def __init__(self, tls_config: PqTlsClientConfig) -> None: ...
+    def post(
+        self,
+        addr: str,
+        server_name: str,
+        path: str,
+        content_type: str,
+        body: bytes | str,
+    ) -> tuple[int, bytes, dict[str, Any]]: ...
+    def post_hl7(
+        self,
+        addr: str,
+        server_name: str,
+        path: str,
+        hl7: bytes | str,
+    ) -> tuple[int, bytes, dict[str, Any]]: ...
+    def post_fhir(
+        self,
+        addr: str,
+        server_name: str,
+        path: str,
+        fhir_json: bytes | str,
+    ) -> tuple[int, bytes, dict[str, Any]]: ...
+
+class ReplayWindow:
+    def __init__(self) -> None: ...
+    @property
+    def highest_seq(self) -> int: ...
+    def check_and_record(self, seq_no: int) -> None: ...
+
+class PqEndpoint:
+    def __init__(self) -> None: ...
+    def kem_public_key_json(self) -> str: ...
+    def verifying_key_json(self) -> str: ...
+    def seal(
+        self,
+        tenant_id: str,
+        sender_id: str,
+        recipient_id: str,
+        seq_no: int,
+        recipient_kem_public_key_json: str,
+        payload: bytes | str,
+        content_type: str = "application/hl7-v2",
+        timestamp_epoch_ms: int = 0,
+    ) -> str: ...
+    def open(
+        self,
+        envelope_json: str,
+        expected_tenant_id: str,
+        expected_sender_id: str,
+        expected_recipient_id: str,
+        sender_verifying_key_json: str,
+        replay_window: ReplayWindow | None = None,
+    ) -> bytes: ...
 
 def parse(data: bytes | str, strict: bool = False) -> Message: ...
 def parse_header(data: bytes | str) -> Header: ...

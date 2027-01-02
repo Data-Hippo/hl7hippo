@@ -302,6 +302,37 @@ impl PqKemKeypair {
         }
     }
 
+    /// Perform raw hybrid **FIPS 203 ML-KEM-1024 + X25519** decapsulation, returning
+    /// `(mlkem_shared_secret, x25519_shared_secret, recipient_x25519_public_key)`.
+    #[allow(clippy::type_complexity)]
+    pub fn decapsulate_hybrid(
+        &self,
+        mlkem_ct_bytes: &[u8; ml_kem_1024::CT_LEN],
+        x25519_ephem_pk: &[u8; 32],
+    ) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>, [u8; 32]), VaultError> {
+        let dk_arr: [u8; ml_kem_1024::DK_LEN] = self
+            .ml_kem_dk
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::Crypto("invalid ML-KEM-1024 decapsulation key length".into()))?;
+        let dk = ml_kem_1024::DecapsKey::try_from_bytes(dk_arr)
+            .map_err(|e| VaultError::Crypto(format!("invalid ML-KEM-1024 decaps key: {e}")))?;
+        let ct = ml_kem_1024::CipherText::try_from_bytes(*mlkem_ct_bytes)
+            .map_err(|e| VaultError::Crypto(format!("invalid ML-KEM-1024 ciphertext: {e}")))?;
+        let mlkem_ss = Zeroizing::new(
+            dk.try_decaps(&ct)
+                .map_err(|e| VaultError::Crypto(format!("ML-KEM-1024 decaps failed: {e}")))?
+                .into_bytes(),
+        );
+        let x_secret = X25519StaticSecret::from(*self.x25519_secret);
+        let x_ss = Zeroizing::new(
+            x_secret
+                .diffie_hellman(&X25519PublicKey::from(*x25519_ephem_pk))
+                .to_bytes(),
+        );
+        Ok((mlkem_ss, x_ss, self.x25519_public))
+    }
+
     /// Wrap a 256-bit DEK (or blind-index key) for a specific tenant using hybrid ML-KEM-1024 + X25519.
     pub fn wrap_key(&self, tenant_id: &str, key_material: &[u8; 32]) -> Result<WrappedDek, VaultError> {
         self.public_key().wrap_key(tenant_id, key_material)
@@ -564,6 +595,27 @@ impl PqSigningKeypair {
             ml_dsa_65_pk_hex: hex_encode(&self.ml_dsa_pk),
             ed25519_pk_hex: hex_encode(&self.ed25519_pk),
         }
+    }
+
+    /// Sign an arbitrary domain-separated transcript with BOTH FIPS 204 ML-DSA-65 and Ed25519.
+    pub fn sign_detached(
+        &self,
+        msg: &[u8],
+        domain_context: &[u8],
+    ) -> Result<(Vec<u8>, [u8; 64]), VaultError> {
+        let sk_arr: [u8; ml_dsa_65::SK_LEN] = self
+            .ml_dsa_sk
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::Crypto("invalid ML-DSA-65 secret key length".into()))?;
+        let pq_sk = ml_dsa_65::PrivateKey::try_from_bytes(sk_arr)
+            .map_err(|e| VaultError::Crypto(format!("invalid ML-DSA-65 private key: {e}")))?;
+        let pq_sig = pq_sk
+            .try_sign(msg, domain_context)
+            .map_err(|e| VaultError::Crypto(format!("ML-DSA-65 sign failed: {e}")))?;
+        let ed_sk = SigningKey::from_bytes(&self.ed25519_sk);
+        let ed_sig = ed_sk.sign(msg);
+        Ok((pq_sig.to_vec(), ed_sig.to_bytes()))
     }
 
     /// Sign a re-identification audit receipt with BOTH ML-DSA-65 and Ed25519.

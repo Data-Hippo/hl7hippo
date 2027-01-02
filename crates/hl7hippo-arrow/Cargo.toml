@@ -8,15 +8,17 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Zero-copy Apache Arrow, Parquet, Iceberg, Delta Lake, JSON/NDJSON, and PostgreSQL batch extraction & tokenized sink engine for HL7 v2."
+description = "Zero-copy Apache Arrow, Parquet, Iceberg, Delta Lake, JSON/NDJSON, and PQ-TLS PostgreSQL batch extraction & tokenized sink engine for HL7 v2."
 
 [features]
-default = ["postgres", "vault"]
+default = ["postgres", "postgres-tls", "vault"]
 postgres = ["dep:postgres"]
+postgres-tls = ["postgres", "vault", "dep:hl7hippo-mllp"]
 vault = ["dep:hl7hippo-vault"]
 
 [dependencies]
 hl7hippo-core = { workspace = true, features = ["parallel", "mmap"] }
+hl7hippo-mllp = { workspace = true, features = ["tls", "tls-async"], optional = true }
 hl7hippo-vault = { workspace = true, optional = true }
 arrow-array.workspace = true
 arrow-buffer.workspace = true

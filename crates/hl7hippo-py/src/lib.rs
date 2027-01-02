@@ -19,6 +19,7 @@ use hl7hippo_arrow::{
     ColumnSpec, WriteMode, archive_to_parquet, extract_to_record_batch,
     extract_tokenized_to_record_batch, postgres_table_ddl, vault_records_to_record_batch,
     write_delta, write_iceberg, write_json, write_ndjson, write_parquet, write_postgres,
+    write_postgres_tls,
 };
 use hl7hippo_core::tape::index_into_tape;
 use hl7hippo_core::{
@@ -30,11 +31,15 @@ use hl7hippo_fhir::{
     FhirVersion, batch_v2_to_fhir_ndjson, fhir_json_to_hl7_v2, to_fhir_bundle_json,
     validate_fhir_json, write_fhir_bundle_json,
 };
-use hl7hippo_mllp::{HeaderRouter, MllpStreamDecoder, RouteRule, frame};
+use hl7hippo_mllp::{
+    HeaderRouter, HttpsClient, MllpStreamDecoder, MllpTlsClient, PqTlsClientConfig,
+    PqTlsServerConfig, RouteRule, SecurityProfile, TlsSessionAttestation, frame,
+};
 use hl7hippo_vault::{
-    InMemoryVault, PostgresVault, PqKemKeypair, PqSigningKeypair, ReIdAuditReceipt, ReIdContext,
-    TokenVaultStore, TokenizationSchema, TokenizeAudit, detokenize_hl7, postgres_governed_view_ddl,
-    postgres_vault_ddl, tokenize_hl7,
+    InMemoryVault, PostgresVault, PqEnvelope, PqKemKeypair, PqKemPublicKey, PqSigningKeypair,
+    PqVerifyingKey, ReIdAuditReceipt, ReIdContext, ReplayWindow, TokenVaultStore,
+    TokenizationSchema, TokenizeAudit, detokenize_hl7, open_pq_envelope,
+    postgres_governed_view_ddl, postgres_vault_ddl, seal_pq_envelope, tokenize_hl7,
 };
 
 thread_local! {
@@ -688,6 +693,24 @@ impl PyArrowBatch {
         let url = conn_url.to_string();
         let tbl = table_name.to_string();
         py.allow_threads(move || write_postgres(&batch, &url, &tbl, create_table))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Stream rows into PostgreSQL over hardened **Post-Quantum TLS 1.3** (`X25519MLKEM768` + mTLS).
+    #[pyo3(signature = (conn_url, table_name, tls_config, create_table = true))]
+    pub fn to_postgres_tls(
+        &self,
+        py: Python<'_>,
+        conn_url: &str,
+        table_name: &str,
+        tls_config: &PyPqTlsClientConfig,
+        create_table: bool,
+    ) -> PyResult<usize> {
+        let batch = self.batch.clone();
+        let url = conn_url.to_string();
+        let tbl = table_name.to_string();
+        let cfg = tls_config.inner.clone();
+        py.allow_threads(move || write_postgres_tls(&batch, &url, &tbl, create_table, cfg))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
@@ -1370,11 +1393,12 @@ pub struct PyTokenVault {
 #[pymethods]
 impl PyTokenVault {
     #[new]
-    #[pyo3(signature = (postgres_url = None, schema_name = "vault", init_schema = true))]
+    #[pyo3(signature = (postgres_url = None, schema_name = "vault", init_schema = true, tls_config = None))]
     pub fn new(
         postgres_url: Option<&str>,
         schema_name: &str,
         init_schema: bool,
+        tls_config: Option<&PyPqTlsClientConfig>,
     ) -> PyResult<Self> {
         let kek = PqKemKeypair::generate().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let signing =
@@ -1384,12 +1408,23 @@ impl PyTokenVault {
         let verifying_key_json = serde_json::to_string(&signing.verifying_key())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
 
-        let store: Box<dyn TokenVaultStore> = match postgres_url {
-            Some(url) => Box::new(
+        let store: Box<dyn TokenVaultStore> = match (postgres_url, tls_config) {
+            (Some(url), Some(tls)) => Box::new(
+                PostgresVault::connect_tls(
+                    url,
+                    schema_name,
+                    kek,
+                    signing,
+                    init_schema,
+                    tls.inner.clone(),
+                )
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
+            ),
+            (Some(url), None) => Box::new(
                 PostgresVault::connect(url, schema_name, kek, signing, init_schema)
                     .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,
             ),
-            None => Box::new(InMemoryVault::new(kek, signing)),
+            (None, _) => Box::new(InMemoryVault::new(kek, signing)),
         };
 
         Ok(Self {
@@ -1639,6 +1674,395 @@ fn extract_tokenized<'py>(
     ))
 }
 
+fn parse_security_profile(name: &str) -> PyResult<SecurityProfile> {
+    SecurityProfile::from_name(name).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "unsupported security profile `{name}` (expected 'cnsa2_strict', 'pq_strict', or 'pq_hybrid')"
+        ))
+    })
+}
+
+fn attestation_to_pydict<'py>(
+    py: Python<'py>,
+    att: &TlsSessionAttestation,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("profile", att.profile.as_str())?;
+    d.set_item("protocol_version", att.protocol_version.as_str())?;
+    d.set_item("kx_group", att.kx_group.as_str())?;
+    d.set_item("cipher_suite", att.cipher_suite.as_str())?;
+    d.set_item("is_post_quantum", att.is_post_quantum)?;
+    d.set_item("is_cnsa2_compliant", att.is_cnsa2_compliant)?;
+    d.set_item("peer_cert_count", att.peer_cert_count)?;
+    d.set_item("peer_cert_sha256_hex", att.peer_cert_sha256_hex.as_deref())?;
+    Ok(d)
+}
+
+/// Hardened Post-Quantum TLS 1.3 client configuration (for MLLPS, HTTPS, and PostgreSQL).
+#[pyclass(name = "PqTlsClientConfig")]
+#[derive(Clone)]
+pub struct PyPqTlsClientConfig {
+    inner: PqTlsClientConfig,
+}
+
+#[pymethods]
+impl PyPqTlsClientConfig {
+    #[new]
+    #[pyo3(signature = (
+        root_ca_pem,
+        profile = "pq_strict",
+        client_cert_pem = None,
+        client_key_pem = None,
+        pin_cert_sha256_hex = None,
+    ))]
+    pub fn new(
+        root_ca_pem: &[u8],
+        profile: &str,
+        client_cert_pem: Option<&[u8]>,
+        client_key_pem: Option<&[u8]>,
+        pin_cert_sha256_hex: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        let prof = parse_security_profile(profile)?;
+        let mut builder = PqTlsClientConfig::builder(prof, root_ca_pem);
+        match (client_cert_pem, client_key_pem) {
+            (Some(c), Some(k)) => builder = builder.with_client_identity_pem(c, k),
+            (None, None) => {}
+            _ => {
+                return Err(PyValueError::new_err(
+                    "client_cert_pem and client_key_pem must be provided together",
+                ));
+            }
+        }
+        if let Some(pins) = pin_cert_sha256_hex {
+            for p in pins {
+                builder = builder
+                    .pin_cert_sha256_hex(&p)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            }
+        }
+        let inner = builder
+            .build()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    pub fn profile(&self) -> &'static str {
+        self.inner.profile().as_str()
+    }
+
+    #[getter]
+    pub fn has_client_auth(&self) -> bool {
+        self.inner.has_client_auth()
+    }
+}
+
+/// Hardened Post-Quantum TLS 1.3 server configuration (for MLLPS & HTTPS listeners).
+#[pyclass(name = "PqTlsServerConfig")]
+#[derive(Clone)]
+pub struct PyPqTlsServerConfig {
+    inner: PqTlsServerConfig,
+}
+
+#[pymethods]
+impl PyPqTlsServerConfig {
+    #[new]
+    #[pyo3(signature = (
+        server_cert_pem,
+        server_key_pem,
+        profile = "pq_strict",
+        client_ca_pem = None,
+        require_client_auth = true,
+    ))]
+    pub fn new(
+        server_cert_pem: &[u8],
+        server_key_pem: &[u8],
+        profile: &str,
+        client_ca_pem: Option<&[u8]>,
+        require_client_auth: bool,
+    ) -> PyResult<Self> {
+        let prof = parse_security_profile(profile)?;
+        let mut builder =
+            PqTlsServerConfig::builder(prof, server_cert_pem, server_key_pem)
+                .require_client_auth(require_client_auth);
+        if let Some(ca) = client_ca_pem {
+            builder = builder.with_client_ca_pem(ca);
+        }
+        let inner = builder
+            .build()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    pub fn profile(&self) -> &'static str {
+        self.inner.profile().as_str()
+    }
+
+    #[getter]
+    pub fn require_client_auth(&self) -> bool {
+        self.inner.require_client_auth()
+    }
+}
+
+/// Synchronous MLLPS client over PQ-TLS 1.3 (`X25519MLKEM768` + mTLS + fail-closed attestation).
+#[pyclass(name = "MllpTlsClient")]
+pub struct PyMllpTlsClient {
+    inner: MllpTlsClient,
+}
+
+#[pymethods]
+impl PyMllpTlsClient {
+    #[new]
+    pub fn connect(
+        py: Python<'_>,
+        addr: &str,
+        server_name: &str,
+        tls_config: &PyPqTlsClientConfig,
+    ) -> PyResult<Self> {
+        let a = addr.to_string();
+        let sni = server_name.to_string();
+        let cfg = tls_config.inner.clone();
+        let inner = py
+            .allow_threads(move || MllpTlsClient::connect(a, &sni, &cfg))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Return cryptographic attestation dict for this active TLS 1.3 session.
+    pub fn attestation<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        attestation_to_pydict(py, self.inner.attestation())
+    }
+
+    /// Send an HL7 message over the PQ-TLS 1.3 MLLP tunnel and return the ACK bytes.
+    pub fn send_and_recv<'py>(
+        &mut self,
+        py: Python<'py>,
+        payload: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let raw = extract_input_bytes(payload)?;
+        let ack = self
+            .inner
+            .send_and_recv(&raw)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &ack))
+    }
+}
+
+/// Hardened Post-Quantum TLS 1.3 HTTPS client for HL7 v2, FHIR R4/R5, and PQ Envelopes.
+#[pyclass(name = "HttpsClient")]
+pub struct PyHttpsClient {
+    inner: HttpsClient,
+}
+
+#[pymethods]
+impl PyHttpsClient {
+    #[new]
+    pub fn new(tls_config: &PyPqTlsClientConfig) -> Self {
+        Self {
+            inner: HttpsClient::new(tls_config.inner.clone()),
+        }
+    }
+
+    /// POST a payload over an attested PQ-TLS 1.3 session, returning `(status, body_bytes, attestation_dict)`.
+    pub fn post<'py>(
+        &self,
+        py: Python<'py>,
+        addr: &str,
+        server_name: &str,
+        path: &str,
+        content_type: &str,
+        body: &Bound<'py, PyAny>,
+    ) -> PyResult<(u16, Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+        let raw = extract_input_bytes(body)?;
+        let resp = self
+            .inner
+            .post(addr, server_name, path, content_type, &raw)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let att = resp
+            .attestation
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("missing TLS attestation"))?;
+        Ok((
+            resp.status,
+            PyBytes::new(py, &resp.body),
+            attestation_to_pydict(py, att)?,
+        ))
+    }
+
+    /// POST a raw HL7 v2 payload (`Content-Type: application/hl7-v2`).
+    pub fn post_hl7<'py>(
+        &self,
+        py: Python<'py>,
+        addr: &str,
+        server_name: &str,
+        path: &str,
+        hl7: &Bound<'py, PyAny>,
+    ) -> PyResult<(u16, Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+        self.post(py, addr, server_name, path, hl7hippo_mllp::CONTENT_TYPE_HL7_V2, hl7)
+    }
+
+    /// POST a FHIR R4/R5 JSON payload (`Content-Type: application/fhir+json`).
+    pub fn post_fhir<'py>(
+        &self,
+        py: Python<'py>,
+        addr: &str,
+        server_name: &str,
+        path: &str,
+        fhir_json: &Bound<'py, PyAny>,
+    ) -> PyResult<(u16, Bound<'py, PyBytes>, Bound<'py, PyDict>)> {
+        self.post(
+            py,
+            addr,
+            server_name,
+            path,
+            hl7hippo_mllp::CONTENT_TYPE_FHIR_JSON,
+            fhir_json,
+        )
+    }
+}
+
+/// Formally verified 64-message sliding anti-replay window for Layer-7 Post-Quantum Envelopes.
+#[pyclass(name = "ReplayWindow")]
+pub struct PyReplayWindow {
+    inner: ReplayWindow,
+}
+
+#[pymethods]
+impl PyReplayWindow {
+    #[new]
+    pub fn new() -> Self {
+        Self {
+            inner: ReplayWindow::new(),
+        }
+    }
+
+    #[getter]
+    pub fn highest_seq(&self) -> u64 {
+        self.inner.highest_seq()
+    }
+
+    /// Check and atomically record `seq_no`, raising `ValueError` on replay, zero, or stale seq.
+    pub fn check_and_record(&mut self, seq_no: u64) -> PyResult<()> {
+        self.inner
+            .check_and_record(seq_no)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
+/// End-to-End Post-Quantum Cryptographic Endpoint (FIPS 203 ML-KEM-1024 + X25519
+/// & FIPS 204 ML-DSA-65 + Ed25519) for Layer-7 Encrypt-then-Sign HL7/FHIR envelopes.
+#[pyclass(name = "PqEndpoint")]
+pub struct PyPqEndpoint {
+    kek: PqKemKeypair,
+    signing: PqSigningKeypair,
+}
+
+#[pymethods]
+impl PyPqEndpoint {
+    #[new]
+    pub fn generate() -> PyResult<Self> {
+        let kek = PqKemKeypair::generate().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let signing =
+            PqSigningKeypair::generate().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Self { kek, signing })
+    }
+
+    /// Export this endpoint's public **ML-KEM-1024 + X25519** encapsulation key as JSON.
+    pub fn kem_public_key_json(&self) -> PyResult<String> {
+        serde_json::to_string(&self.kek.public_key())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Export this endpoint's public **ML-DSA-65 + Ed25519** verifying key as JSON.
+    pub fn verifying_key_json(&self) -> PyResult<String> {
+        serde_json::to_string(&self.signing.verifying_key())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Seal a payload for `recipient_kem_public_key_json` into a signed+encrypted JSON PQ envelope.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        tenant_id,
+        sender_id,
+        recipient_id,
+        seq_no,
+        recipient_kem_public_key_json,
+        payload,
+        content_type = "application/hl7-v2",
+        timestamp_epoch_ms = 0,
+    ))]
+    pub fn seal(
+        &self,
+        tenant_id: &str,
+        sender_id: &str,
+        recipient_id: &str,
+        seq_no: u64,
+        recipient_kem_public_key_json: &str,
+        payload: &Bound<'_, PyAny>,
+        content_type: &str,
+        timestamp_epoch_ms: u64,
+    ) -> PyResult<String> {
+        let recip_pk: PqKemPublicKey = serde_json::from_str(recipient_kem_public_key_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid recipient KEM public key JSON: {e}")))?;
+        let env = with_input_bytes(payload, |bytes| {
+            seal_pq_envelope(
+                tenant_id,
+                sender_id,
+                recipient_id,
+                content_type,
+                seq_no,
+                timestamp_epoch_ms,
+                &recip_pk,
+                &self.signing,
+                bytes,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+        })?;
+        env.to_json()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Verify ML-DSA-65 + Ed25519 signatures, check optional `replay_window`, decapsulate
+    /// ML-KEM-1024 + X25519, and decrypt AES-256-GCM-SIV payload bytes.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        envelope_json,
+        expected_tenant_id,
+        expected_sender_id,
+        expected_recipient_id,
+        sender_verifying_key_json,
+        replay_window = None,
+    ))]
+    pub fn open<'py>(
+        &self,
+        py: Python<'py>,
+        envelope_json: &str,
+        expected_tenant_id: &str,
+        expected_sender_id: &str,
+        expected_recipient_id: &str,
+        sender_verifying_key_json: &str,
+        mut replay_window: Option<PyRefMut<'_, PyReplayWindow>>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let env = PqEnvelope::from_json(envelope_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid PQ envelope JSON: {e}")))?;
+        let sender_vk: PqVerifyingKey = serde_json::from_str(sender_verifying_key_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid sender verifying key JSON: {e}")))?;
+        let win_opt = replay_window.as_deref_mut().map(|w| &mut w.inner);
+        let pt = open_pq_envelope(
+            &env,
+            expected_tenant_id,
+            expected_sender_id,
+            expected_recipient_id,
+            &self.kek,
+            &sender_vk,
+            win_opt,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &pt))
+    }
+}
+
 #[pymodule]
 fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1649,6 +2073,12 @@ fn _hl7hippo(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMllpDecoder>()?;
     m.add_class::<PyHeaderRouter>()?;
     m.add_class::<PyTokenVault>()?;
+    m.add_class::<PyPqTlsClientConfig>()?;
+    m.add_class::<PyPqTlsServerConfig>()?;
+    m.add_class::<PyMllpTlsClient>()?;
+    m.add_class::<PyHttpsClient>()?;
+    m.add_class::<PyReplayWindow>()?;
+    m.add_class::<PyPqEndpoint>()?;
 
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_header, m)?)?;
